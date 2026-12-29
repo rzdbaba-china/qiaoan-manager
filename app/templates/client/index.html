@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}已售公司查询 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page client-page" id="client-root">
+  <div class="page-head">
+    <h1>已售公司查询</h1>
+    <div class="sub">仅显示重要信息：{{ client_fields|map(attribute='label')|join('、') }}　｜　除电话外不可复制</div>
+  </div>
+
+  <div class="card" style="padding:12px 14px">
+    <div class="toolbar">
+      <input type="search" id="c-q" placeholder="输入公司名称 / 统一信用代码 / 电话 查询" style="width:340px" autocomplete="off">
+      <button class="btn primary" id="c-search">查询</button>
+      <span class="muted small">共 <b id="c-total">0</b> 家</span>
+    </div>
+  </div>
+
+  <div class="card" style="padding:12px 14px">
+    <div class="table-wrap">
+      <table class="data client-table" id="c-tbl">
+        <thead>
+          <tr>
+            {% for f in client_fields %}
+            <th>{{ f.label }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody id="c-tb"><tr><td colspan="{{ client_fields|length }}" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="pager" id="c-pager"></div>
+    <div class="copy-hint mt8">提示：本页面为只读查询，所有内容（公司名称、信用代码、证书编号、到期时间、人员情况等）禁止选择和复制，仅「电话」一列可通过复制按钮复制。</div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var S = { page: 1, q: '' };
+  var PAGE_SIZE = 20;
+
+  // ---------- 防复制（除电话外） ----------
+  var allowFlag = false;
+  window.__qaAllowCopy = function () { return allowFlag; };
+  function isPhoneSelection() {
+    var t = (window.getSelection ? String(window.getSelection()) : '').trim();
+    // 仅允许手机号 / 座机号（含区号、-、空格）
+    return /^[0-9\-+() （）]{7,30}$/.test(t);
+  }
+  document.addEventListener('copy', function (e) {
+    if (window.__qaAllowCopyFlag) return;   // 复制按钮触发的回退复制
+    if (isPhoneSelection()) return;
+    e.preventDefault();
+    QA.toast('仅允许复制电话', 'warn', 1800);
+  }, true);
+  document.addEventListener('cut', function (e) { e.preventDefault(); }, true);
+  document.addEventListener('contextmenu', function (e) {
+    if (e.target.closest && e.target.closest('.allow-copy')) return;
+    e.preventDefault();
+  }, true);
+  document.addEventListener('selectstart', function (e) {
+    if (e.target.closest && e.target.closest('.allow-copy')) return;
+    e.preventDefault();
+  }, true);
+  document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
+  document.addEventListener('keydown', function (e) {
+    var k = (e.key || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'a', 's', 'p', 'u'].indexOf(k) >= 0) {
+      var t = e.target;
+      var inAllow = t && t.closest && t.closest('.allow-copy');
+      if (k === 'c' && inAllow) return;
+      if (k === 'c') {
+        // 允许选择纯电话文本后 Ctrl+C
+        setTimeout(function () {
+          if (!isPhoneSelection()) { e.preventDefault(); }
+        }, 0);
+        if (!isPhoneSelection()) { e.preventDefault(); QA.toast('仅允许复制电话', 'warn', 1800); }
+        return;
+      }
+      e.preventDefault();
+    }
+  }, true);
+
+  // ---------- 加载 ----------
+  async function load(page) {
+    if (page) S.page = page;
+    var tb = document.getElementById('c-tb');
+    tb.innerHTML = '<tr><td colspan="8" class="empty">加载中…</td></tr>';
+    try {
+      var d = await QA.api('/api/client/companies?page=' + S.page + '&page_size=' + PAGE_SIZE + '&q=' + encodeURIComponent(S.q));
+      document.getElementById('c-total').textContent = d.total;
+      var cols = d.columns;
+      var html = '';
+      (d.items || []).forEach(function (r) {
+        html += '<tr>';
+        cols.forEach(function (c) {
+          if (c.key === 'phone') {
+            var ph = (r.phone || '').trim();
+            if (ph) {
+              html += '<td><span class="phone-cell"><span class="phone-text allow-copy">' + QA.esc(ph) + '</span>' +
+                '<button class="btn small ghost copy-btn" data-phone="' + QA.esc(ph) + '">复制</button></span></td>';
+            } else {
+              html += '<td><span class="muted">暂无</span></td>';
+            }
+          } else if (c.key === 'name') {
+            html += '<td><b>' + QA.esc(r.name || '—') + '</b></td>';
+          } else if (c.key === 'personnel_sufficient') {
+            var map = { '充足': 'green', '不足': 'red', '未知': 'gray' };
+            html += '<td><span class="pill ' + (map[r.personnel_sufficient] || 'gray') + '">' + QA.esc(r.personnel_sufficient || '未知') + '</span></td>';
+          } else if (c.key === 'credit_code') {
+            html += '<td><span style="font-family:Consolas,monospace">' + QA.esc(r.credit_code || '') + '</span></td>';
+          } else if (c.key === 'qual_cert_nos') {
+            html += '<td><span class="ellipsis" title="' + QA.esc(r.qual_cert_nos || '') + '">' + QA.esc(r.qual_cert_nos || '—') + '</span></td>';
+          } else {
+            html += '<td>' + (r[c.key] !== '' && r[c.key] !== undefined ? QA.esc(r[c.key]) : '<span class="muted">—</span>') + '</td>';
+          }
+        });
+        html += '</tr>';
+      });
+      tb.innerHTML = html || '<tr><td colspan="8" class="empty">没有找到符合条件的已售公司</td></tr>';
+      renderPager(d);
+    } catch (e) {
+      tb.innerHTML = '<tr><td colspan="8" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>';
+    }
+  }
+
+  function renderPager(d) {
+    var pg = document.getElementById('c-pager');
+    var html = '<span class="total">共 ' + d.total + ' 家，第 ' + d.page + ' / ' + d.pages + ' 页</span>';
+    html += '<button class="btn small" data-p="' + (d.page - 1) + '"' + (d.page <= 1 ? ' disabled' : '') + '>上一页</button>';
+    html += '<button class="btn small" data-p="' + (d.page + 1) + '"' + (d.page >= d.pages ? ' disabled' : '') + '>下一页</button>';
+    pg.innerHTML = html;
+    pg.querySelectorAll('button[data-p]').forEach(function (b) {
+      b.onclick = function () { load(Number(b.getAttribute('data-p'))); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+    });
+  }
+
+  document.getElementById('c-tb').addEventListener('click', function (e) {
+    var b = e.target.closest('.copy-btn');
+    if (!b) return;
+    var ph = b.getAttribute('data-phone');
+    allowFlag = true; window.__qaAllowCopyFlag = true;
+    QA.copyText(ph);
+    setTimeout(function () { allowFlag = false; window.__qaAllowCopyFlag = false; }, 200);
+  });
+
+  document.getElementById('c-search').onclick = function () {
+    S.q = document.getElementById('c-q').value.trim();
+    S.page = 1; load(1);
+  };
+  document.getElementById('c-q').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); document.getElementById('c-search').click(); }
+  });
+
+  load(1);
+})();
+</script>
+{% endblock %}

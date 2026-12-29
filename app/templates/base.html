@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ app_name }}{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css?v={{ version }}">
+</head>
+<body{% if user and user.role != 'admin' %} class="ro-mode"{% endif %}>
+<header class="topbar">
+  <div class="brand">{{ app_short }}<small>已售公司信息管理系统</small></div>
+  {% if user %}
+  <nav>
+    {% if user.role == 'admin' %}
+    <a href="/admin" class="{{ 'active' if active == 'dashboard' else '' }}">仪表盘</a>
+    <a href="/admin/companies" class="{{ 'active' if active == 'companies' else '' }}">公司列表</a>
+    <a href="/admin/alerts" class="{{ 'active' if active == 'alerts' else '' }}">到期预警</a>
+    <a href="/admin/anomalies" class="{{ 'active' if active == 'anomalies' else '' }}">异常人员名单</a>
+    <a href="/admin/abnormal" class="{{ 'active' if active == 'abnormal' else '' }}">异常公司{% if abnormal_count %} <span class="pill red">{{ abnormal_count }}</span>{% endif %}</a>
+    <a href="/admin/jobs" class="{{ 'active' if active == 'jobs' else '' }}">任务中心</a>
+    <a href="/admin/settings" class="{{ 'active' if active == 'settings' else '' }}">系统设置</a>
+    <a href="/admin/backup" class="{{ 'active' if active == 'backup' else '' }}">资料备份</a>
+    {% else %}
+    {# 客户端：管理端查询页面只读查看（无编辑/添加/执行/导出/设置） #}
+    <a href="/admin" class="{{ 'active' if active == 'dashboard' else '' }}">仪表盘</a>
+    <a href="/admin/companies" class="{{ 'active' if active == 'companies' else '' }}">公司列表</a>
+    <a href="/admin/alerts" class="{{ 'active' if active == 'alerts' else '' }}">到期预警</a>
+    <a href="/admin/anomalies" class="{{ 'active' if active == 'anomalies' else '' }}">异常人员名单</a>
+    <a href="/admin/jobs" class="{{ 'active' if active == 'jobs' else '' }}">任务中心</a>
+    {% endif %}
+  </nav>
+  <div class="userbox">
+    <span>{{ user.display_name or user.username }}（{{ '管理端' if user.role == 'admin' else '客户端·只读' }}）</span>
+    <button type="button" onclick="QA.openChangePassword()">改密</button>
+    <button type="button" onclick="QA.logout()">退出</button>
+  </div>
+  {% endif %}
+</header>
+{% block body %}{% endblock %}
+<div id="toast-box"></div>
+<script src="/static/app.js?v={{ version }}"></script>
+{% if user and user.role != 'admin' %}
+<script>
+/* 客户端只读：除电话外禁止选中 / 复制 / 右键 / 拖拽 / 另存（前端防护，服务端同步限制写操作） */
+(function () {
+  function isPhoneSelection() {
+    var t = (window.getSelection ? String(window.getSelection()) : '').trim();
+    return /^[0-9\-+() （）]{7,30}$/.test(t);
+  }
+  function isAllowTarget(t) {
+    return !!(t && t.closest && t.closest('.allow-copy, .phone-text'));
+  }
+  document.addEventListener('copy', function (e) {
+    if (window.__qaAllowCopyFlag) return;
+    if (isPhoneSelection()) return;
+    e.preventDefault();
+    QA.toast('仅允许复制电话', 'warn', 1800);
+  }, true);
+  document.addEventListener('cut', function (e) {
+    var t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    e.preventDefault();
+  }, true);
+  document.addEventListener('contextmenu', function (e) {
+    if (isAllowTarget(e.target)) return;
+    e.preventDefault();
+  }, true);
+  document.addEventListener('selectstart', function (e) {
+    var t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    if (isAllowTarget(t)) return;
+    e.preventDefault();
+  }, true);
+  document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
+  document.addEventListener('keydown', function (e) {
+    var k = (e.key || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'a', 's', 'p', 'u'].indexOf(k) >= 0) {
+      var t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      if (k === 'c' && isAllowTarget(t)) return;
+      if (k === 'c' && isPhoneSelection()) return;
+      e.preventDefault();
+      if (k === 'c') QA.toast('仅允许复制电话', 'warn', 1800);
+    }
+  }, true);
+})();
+</script>
+{% endif %}
+{% block scripts %}{% endblock %}
+</body>
+</html>

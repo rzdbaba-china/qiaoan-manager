@@ -1,0 +1,497 @@
+{% extends "base.html" %}
+{% block title %}系统设置 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-head">
+    <h1>系统设置</h1>
+    <div class="sub">所有参数保存后立即生效（无需重启）</div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button type="button" data-tab="alarm" class="active">到期报警</button>
+    <button type="button" data-tab="schedule">定时查询</button>
+    <button type="button" data-tab="vip">VIP客户组</button>
+    <button type="button" data-tab="anomaly">异常名单同步</button>
+    <button type="button" data-tab="phone">电话模块 / 扫码登录</button>
+    <button type="button" data-tab="ocr">验证码 OCR</button>
+    <button type="button" data-tab="users">账号管理</button>
+  </div>
+
+  <!-- ============ 到期报警 ============ -->
+  <div class="tab-pane active" data-pane="alarm">
+    <div class="card">
+      <h2>安许 / 资质到期提前报警阈值</h2>
+      <div class="form-grid">
+        <div class="form-row">
+          <label>安全生产许可证（安许）提前报警天数（多档，逗号分隔）</label>
+          <input type="text" data-key="safety_days" data-type="list_int" value="{{ settings.alarm.safety_days|join(', ') }}">
+          <div class="desc">例：90, 60, 30, 7。剩余天数 ≤ 最大档即进入预警（黄→橙→红逐级加强），≤0 显示已过期。</div>
+        </div>
+        <div class="form-row">
+          <label>资质证书提前报警天数（多档，逗号分隔）</label>
+          <input type="text" data-key="qual_days" data-type="list_int" value="{{ settings.alarm.qual_days|join(', ') }}">
+          <div class="desc">一家公司有多张资质证书时，按「今天及以后最近的一个到期日」计算剩余天数。</div>
+        </div>
+      </div>
+      <div class="toolbar mt12">
+        <button class="btn primary" data-save="alarm">保存报警设置</button>
+        <a class="btn ghost" href="/admin/alerts">查看到期预警清单 →</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 定时查询 ============ -->
+  <div class="tab-pane" data-pane="schedule">
+    <div class="card">
+      <h2>定时批量查询（公司信息刷新）</h2>
+      <div class="subhead">调度</div>
+      <div class="form-grid">
+        <div class="form-row check"><input type="checkbox" id="sc-enabled" data-key="enabled" data-type="bool" {% if settings.schedule.enabled %}checked{% endif %}><label for="sc-enabled">启用定时查询</label></div>
+        <div class="form-row">
+          <label>调度周期类型</label>
+          <select data-key="mode" data-type="str">
+            <option value="daily" {% if settings.schedule.mode == 'daily' %}selected{% endif %}>每天（固定时间）</option>
+            <option value="weekly" {% if settings.schedule.mode == 'weekly' %}selected{% endif %}>每周（固定星期 + 时间）</option>
+            <option value="interval" {% if settings.schedule.mode == 'interval' %}selected{% endif %}>每隔 N 小时</option>
+          </select>
+        </div>
+        <div class="form-row"><label>每天执行时间（HH:MM）</label><input type="text" data-key="daily_time" data-type="str" value="{{ settings.schedule.daily_time }}" placeholder="02:00"></div>
+        <div class="form-row">
+          <label>每周执行日（weekly 模式）</label>
+          <select data-key="weekly_day" data-type="int">
+            {% for d in range(1, 8) %}<option value="{{ d }}" {% if settings.schedule.weekly_day == d %}selected{% endif %}>周{{ '一二三四五六日'[d-1] }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="form-row"><label>间隔小时数（interval 模式）</label><input type="number" data-key="interval_hours" data-type="int" value="{{ settings.schedule.interval_hours }}" min="1"></div>
+        <div class="form-row">
+          <label>每次查询范围</label>
+          <select data-key="scope" data-type="str">
+            <option value="stale" {% if settings.schedule.scope == 'stale' %}selected{% endif %}>仅超过 N 天未查询的公司（推荐）</option>
+            <option value="missing" {% if settings.schedule.scope == 'missing' %}selected{% endif %}>仅信息空缺的公司</option>
+            <option value="expiring" {% if settings.schedule.scope == 'expiring' %}selected{% endif %}>仅临近到期的公司</option>
+            <option value="failed" {% if settings.schedule.scope == 'failed' %}selected{% endif %}>仅上次失败的公司</option>
+            <option value="pending" {% if settings.schedule.scope == 'pending' %}selected{% endif %}>仅待首次查询的公司</option>
+            <option value="all" {% if settings.schedule.scope == 'all' %}selected{% endif %}>全部公司</option>
+          </select>
+        </div>
+        <div class="form-row"><label>「超期未更新」天数（stale）</label><input type="number" data-key="stale_days" data-type="int" value="{{ settings.schedule.stale_days }}" min="1"><div class="desc">按上次查询日期（fetched_at）判断，快速排查补充公司信息 / 老旧信息更新</div></div>
+        <div class="form-row"><label>「临近到期」天数（expiring）</label><input type="number" data-key="expiring_days" data-type="int" value="{{ settings.schedule.expiring_days }}" min="1"></div>
+      </div>
+
+      <div class="subhead">抓取节奏与时延（应对平台限流 / 大量查询）</div>
+      <div class="form-grid">
+        <div class="form-row"><label>每家公司最小间隔（秒）</label><input type="number" step="0.1" data-key="interval_seconds" data-type="float" value="{{ settings.schedule.interval_seconds }}"><div class="desc">每查完一家后至少等待该秒数；建议 3~10 秒</div></div>
+        <div class="form-row"><label>随机抖动上限（秒）</label><input type="number" step="0.1" data-key="jitter_seconds" data-type="float" value="{{ settings.schedule.jitter_seconds }}"><div class="desc">每次间隔额外加 0 ~ 该值的随机数，避免固定节奏</div></div>
+        <div class="form-row"><label>单请求超时（秒）</label><input type="number" data-key="timeout" data-type="int" value="{{ settings.schedule.timeout }}"></div>
+        <div class="form-row"><label>网络/解析失败重试次数</label><input type="number" data-key="max_retries" data-type="int" value="{{ settings.schedule.max_retries }}"></div>
+        <div class="form-row"><label>失败重试退避基数（秒）</label><input type="number" data-key="retry_backoff" data-type="int" value="{{ settings.schedule.retry_backoff }}"></div>
+        <div class="form-row"><label>429 限流最大重试次数</label><input type="number" data-key="max_429_retries" data-type="int" value="{{ settings.schedule.max_429_retries }}"></div>
+        <div class="form-row"><label>429 退避基数（秒）</label><input type="number" data-key="backoff_base" data-type="int" value="{{ settings.schedule.backoff_base }}"></div>
+        <div class="form-row"><label>429 单次退避上限（秒）</label><input type="number" data-key="backoff_max" data-type="int" value="{{ settings.schedule.backoff_max }}"></div>
+        <div class="form-row"><label>验证码最大尝试次数</label><input type="number" data-key="captcha_retries" data-type="int" value="{{ settings.schedule.captcha_retries }}"></div>
+        <div class="form-row"><label>验证码尝试间隔（秒）</label><input type="number" step="0.1" data-key="captcha_interval" data-type="float" value="{{ settings.schedule.captcha_interval }}"></div>
+        <div class="form-row"><label>每查 N 家重建会话（0=不重建）</label><input type="number" data-key="rebuild_session_every" data-type="int" value="{{ settings.schedule.rebuild_session_every }}"></div>
+        <div class="form-row check"><input type="checkbox" id="sc-autoslow" data-key="auto_slowdown" data-type="bool" {% if settings.schedule.auto_slowdown %}checked{% endif %}><label for="sc-autoslow">触发限流（429）后自动放慢间隔</label></div>
+        <div class="form-row"><label>每次放慢倍率</label><input type="number" step="0.1" data-key="slowdown_factor" data-type="float" value="{{ settings.schedule.slowdown_factor }}"></div>
+        <div class="form-row"><label>放慢后的间隔上限（秒）</label><input type="number" step="0.1" data-key="max_interval_seconds" data-type="float" value="{{ settings.schedule.max_interval_seconds }}"></div>
+      </div>
+
+      <div class="subhead">批次、每日上限与运行时段</div>
+      <div class="form-grid">
+        <div class="form-row"><label>每批最多查询家数（0=不限）</label><input type="number" data-key="batch_size" data-type="int" value="{{ settings.schedule.batch_size }}"><div class="desc">每查完一批休息一段时间再继续，降低连续请求压力</div></div>
+        <div class="form-row"><label>两批之间休息（秒）</label><input type="number" data-key="batch_rest_seconds" data-type="int" value="{{ settings.schedule.batch_rest_seconds }}"></div>
+        <div class="form-row"><label>每日最大查询家数（0=不限）</label><input type="number" data-key="daily_limit" data-type="int" value="{{ settings.schedule.daily_limit }}"></div>
+        <div class="form-row"><label>仅在此时段运行开始（HH:MM，留空不限）</label><input type="text" data-key="active_start" data-type="str" value="{{ settings.schedule.active_start }}" placeholder="如 22:00"></div>
+        <div class="form-row"><label>仅在此时段运行结束（HH:MM）</label><input type="text" data-key="active_end" data-type="str" value="{{ settings.schedule.active_end }}" placeholder="如 07:00"><div class="desc">支持跨夜，如 22:00 ~ 07:00；时段外任务会等待（可在任务中心取消）</div></div>
+      </div>
+      <div class="toolbar mt12">
+        <button class="btn primary" data-save="schedule">保存定时查询设置</button>
+        <a class="btn ghost" href="/admin/jobs">去任务中心手动发起 →</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ VIP 客户组 ============ -->
+  <div class="tab-pane" data-pane="vip">
+    <div class="card">
+      <h2>VIP 客户组：每日四库信息更新与主页提醒</h2>
+      <div class="small muted mb8">在「公司列表」里点「设为VIP」（或在编辑公司时勾选「加入 VIP 客户组」）即可把公司加入 VIP 客户组。VIP 客户组每天自动刷新四库信息（安许、资质、人员等）；主页会置顶提示：① 异常人员名单命中 VIP 客户组；② VIP 客户组安许/资质到期前半年内（含已过期）。</div>
+      <div class="subhead">每日自动更新</div>
+      <div class="form-grid">
+        <div class="form-row check"><input type="checkbox" id="vip-auto" data-key="auto_daily" data-type="bool" {% if settings.vip.auto_daily %}checked{% endif %}><label for="vip-auto">每天自动更新 VIP 客户组四库信息</label></div>
+        <div class="form-row"><label>每天执行时间（HH:MM）</label><input type="text" data-key="daily_time" data-type="str" value="{{ settings.vip.daily_time }}" placeholder="01:30"><div class="desc">到点自动创建「VIP客户组每日更新」刷新任务，查询全部 VIP 公司（不看上次查询日期）；查询间隔、抖动、超时、重试、每批家数、每日上限、运行时段等节奏参数沿用「定时查询」里的设置。</div></div>
+      </div>
+      <div class="subhead">主页提醒</div>
+      <div class="form-grid">
+        <div class="form-row"><label>安许 / 资质到期提前提醒天数（主页）</label><input type="number" data-key="remind_days" data-type="int" value="{{ settings.vip.remind_days }}" min="1" max="3650"><div class="desc">默认 180 天（半年）：VIP 客户组的安许或资质在此天数内到期（或已过期）即在主页提示</div></div>
+        <div class="form-row check"><input type="checkbox" id="vip-notify" data-key="notify_anomaly" data-type="bool" {% if settings.vip.notify_anomaly %}checked{% endif %}><label for="vip-notify">异常人员名单命中 VIP 客户组时生成高优先级通知</label></div>
+      </div>
+      <div class="toolbar mt12">
+        <button class="btn primary" data-save="vip">保存 VIP 客户组设置</button>
+        <a class="btn ghost" href="/admin/companies?vip=1">查看 VIP 客户组公司 →</a>
+        <a class="btn ghost" href="/admin">去主页查看提醒 →</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 异常名单同步 ============ -->
+  <div class="tab-pane" data-pane="anomaly">
+    <div class="card">
+      <h2>regPeersonError 异常注册人员名单同步</h2>
+      <div class="small muted mb8">平台限制每页只能 10 条，全量约 336 页；每页请求间隔建议拉长（2~5 秒），并预留长休息与验证码重试，避免触发 429。</div>
+      <div class="subhead">调度</div>
+      <div class="form-grid">
+        <div class="form-row check"><input type="checkbox" id="an-auto" data-key="auto_run" data-type="bool" {% if settings.anomaly.auto_run %}checked{% endif %}><label for="an-auto">启用自动同步（按下面周期自动创建同步任务）</label></div>
+        <div class="form-row">
+          <label>周期类型</label>
+          <select data-key="mode" data-type="str">
+            <option value="daily" {% if settings.anomaly.mode == 'daily' %}selected{% endif %}>每天（固定时间）</option>
+            <option value="interval" {% if settings.anomaly.mode == 'interval' %}selected{% endif %}>每隔 N 小时</option>
+          </select>
+        </div>
+        <div class="form-row"><label>每天执行时间（HH:MM）</label><input type="text" data-key="daily_time" data-type="str" value="{{ settings.anomaly.daily_time }}"></div>
+        <div class="form-row"><label>间隔小时数（interval 模式）</label><input type="number" data-key="interval_hours" data-type="int" value="{{ settings.anomaly.interval_hours }}"></div>
+      </div>
+      <div class="subhead">抓取节奏（每页固定 10 条）</div>
+      <div class="form-grid">
+        <div class="form-row"><label>每页请求间隔（秒）</label><input type="number" step="0.5" data-key="page_interval" data-type="float" value="{{ settings.anomaly.page_interval }}"></div>
+        <div class="form-row"><label>每页随机抖动（秒）</label><input type="number" step="0.1" data-key="page_jitter" data-type="float" value="{{ settings.anomaly.page_jitter }}"></div>
+        <div class="form-row"><label>单页请求超时（秒）</label><input type="number" data-key="page_timeout" data-type="int" value="{{ settings.anomaly.page_timeout }}"></div>
+        <div class="form-row"><label>每次任务最多抓取页数</label><input type="number" data-key="max_pages_per_run" data-type="int" value="{{ settings.anomaly.max_pages_per_run }}"><div class="desc">可分多轮分批跑完（断点续跑）。按 336 页算，设 100 则 4 轮</div></div>
+        <div class="form-row"><label>每 N 页长休息一次（0=不休息）</label><input type="number" data-key="rest_every_pages" data-type="int" value="{{ settings.anomaly.rest_every_pages }}"></div>
+        <div class="form-row"><label>长休息秒数</label><input type="number" data-key="rest_seconds" data-type="int" value="{{ settings.anomaly.rest_seconds }}"></div>
+        <div class="form-row"><label>验证码最大尝试次数</label><input type="number" data-key="captcha_retries" data-type="int" value="{{ settings.anomaly.captcha_retries }}"></div>
+        <div class="form-row"><label>验证码尝试间隔（秒）</label><input type="number" step="0.1" data-key="captcha_interval" data-type="float" value="{{ settings.anomaly.captcha_interval }}"></div>
+        <div class="form-row"><label>验证码会话失效（3303）后等待（秒）</label><input type="number" data-key="on_3303_wait" data-type="float" value="{{ settings.anomaly.on_3303_wait }}"></div>
+        <div class="form-row"><label>429 限流首次等待（秒）</label><input type="number" data-key="on_429_wait" data-type="float" value="{{ settings.anomaly.on_429_wait }}"></div>
+        <div class="form-row"><label>429 退避上限（秒）</label><input type="number" data-key="on_429_max_wait" data-type="float" value="{{ settings.anomaly.on_429_max_wait }}"></div>
+        <div class="form-row"><label>仅在此时段运行开始（留空不限）</label><input type="text" data-key="active_start" data-type="str" value="{{ settings.anomaly.active_start }}" placeholder="如 23:00"></div>
+        <div class="form-row"><label>仅在此时段运行结束</label><input type="text" data-key="active_end" data-type="str" value="{{ settings.anomaly.active_end }}" placeholder="如 06:30"></div>
+      </div>
+      <div class="toolbar mt12">
+        <button class="btn primary" data-save="anomaly">保存异常名单设置</button>
+        <a class="btn ghost" href="/admin/anomalies">去异常名单页 →</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 电话模块 ============ -->
+  <div class="tab-pane" data-pane="phone">
+    <div class="card">
+      <h2>电话查询模块（企查查 / 天眼查）<span class="hint">复用现成 credit_phone 模块，有节流与缓存</span></h2>
+      <div id="ph-alert" class="banner info" style="display:none"></div>
+      <div class="subhead">数据源与策略</div>
+      <div class="form-grid">
+        <div class="form-row">
+          <label>启用的数据源</label>
+          <div class="checks">
+            <label><input type="checkbox" class="ph-src" value="qcc" {% if 'qcc' in settings.phone.sources %}checked{% endif %}> 企查查</label>
+            <label><input type="checkbox" class="ph-src" value="tyc" {% if 'tyc' in settings.phone.sources %}checked{% endif %}> 天眼查</label>
+          </div>
+          <div class="desc">两家按顺序查询：先查第一个，查到电话后若勾选下方项则不再查第二家</div>
+        </div>
+        <div class="form-row check"><input type="checkbox" id="ph-stop" data-key="stop_on_first_phone" data-type="bool" {% if settings.phone.stop_on_first_phone %}checked{% endif %}><label for="ph-stop">查到第一个电话即停止（推荐）</label></div>
+        <div class="form-row">
+          <label>浏览器模式</label>
+          <select data-key="headless" data-type="nullable_bool">
+            <option value="" {% if settings.phone.headless is none %}selected{% endif %}>自动（Windows 有界面 / Linux 无界面）</option>
+            <option value="false" {% if settings.phone.headless is sameas false %}selected{% endif %}>有界面（可扫码登录）</option>
+            <option value="true" {% if settings.phone.headless is sameas true %}selected{% endif %}>无头</option>
+          </select>
+        </div>
+        <div class="form-row"><label>缓存有效期：查到电话（天）</label><input type="number" data-key="cache_ttl_success_days" data-type="int" value="{{ settings.phone.cache_ttl_success_days }}"></div>
+        <div class="form-row"><label>缓存有效期：未查到（天）</label><input type="number" data-key="cache_ttl_empty_days" data-type="int" value="{{ settings.phone.cache_ttl_empty_days }}"></div>
+      </div>
+      <div class="subhead">节流与风控参数（单位：秒 / 家）</div>
+      <div class="form-grid">
+        <div class="form-row"><label>企查查 最小间隔</label><input type="number" step="0.5" data-key="qcc_min_interval" data-type="float" value="{{ settings.phone.qcc_min_interval }}"></div>
+        <div class="form-row"><label>企查查 最大间隔</label><input type="number" step="0.5" data-key="qcc_max_interval" data-type="float" value="{{ settings.phone.qcc_max_interval }}"></div>
+        <div class="form-row"><label>企查查 每 N 家长休息</label><input type="number" data-key="qcc_long_pause_every" data-type="int" value="{{ settings.phone.qcc_long_pause_every }}"></div>
+        <div class="form-row"><label>企查查 长休息区间（秒，逗号分隔 最小,最大）</label><input type="text" data-key="qcc_long_pause_seconds" data-type="list_int" value="{{ settings.phone.qcc_long_pause_seconds|join(', ') }}"></div>
+        <div class="form-row"><label>企查查 每日上限（0=不限）</label><input type="number" data-key="qcc_daily_limit" data-type="int" value="{{ settings.phone.qcc_daily_limit }}"></div>
+        <div class="form-row"><label>天眼查 最小间隔</label><input type="number" step="0.5" data-key="tyc_min_interval" data-type="float" value="{{ settings.phone.tyc_min_interval }}"></div>
+        <div class="form-row"><label>天眼查 最大间隔</label><input type="number" step="0.5" data-key="tyc_max_interval" data-type="float" value="{{ settings.phone.tyc_max_interval }}"></div>
+        <div class="form-row"><label>天眼查 每 N 家长休息</label><input type="number" data-key="tyc_long_pause_every" data-type="int" value="{{ settings.phone.tyc_long_pause_every }}"></div>
+        <div class="form-row"><label>天眼查 长休息区间（秒，逗号分隔 最小,最大）</label><input type="text" data-key="tyc_long_pause_seconds" data-type="list_int" value="{{ settings.phone.tyc_long_pause_seconds|join(', ') }}"></div>
+        <div class="form-row"><label>天眼查 每日上限（0=不限）</label><input type="number" data-key="tyc_daily_limit" data-type="int" value="{{ settings.phone.tyc_daily_limit }}"></div>
+        <div class="form-row"><label>最大重试次数</label><input type="number" data-key="max_retries" data-type="int" value="{{ settings.phone.max_retries }}"></div>
+        <div class="form-row"><label>退避基数（秒）</label><input type="number" data-key="backoff_base" data-type="int" value="{{ settings.phone.backoff_base }}"></div>
+        <div class="form-row"><label>退避上限（秒）</label><input type="number" data-key="backoff_max" data-type="int" value="{{ settings.phone.backoff_max }}"></div>
+        <div class="form-row"><label>被风控后的冷却时长（秒）</label><input type="number" data-key="block_cooldown" data-type="int" value="{{ settings.phone.block_cooldown }}"></div>
+        <div class="form-row"><label>Webhook 通知地址（可选）</label><input type="text" data-key="webhook_url" data-type="str" value="{{ settings.phone.webhook_url }}" placeholder="https://..."></div>
+      </div>
+      <div class="toolbar mt12">
+        <button class="btn primary" data-save="phone">保存电话模块设置</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>登录态与扫码登录 <span class="hint">（容器内首次使用需在页面扫码登录企查查 / 天眼查）</span></h2>
+      <div id="ph-status-box" class="mb8">正在读取登录状态…</div>
+      <div class="toolbar">
+        <button class="btn" id="ph-check">检查登录态</button>
+        <button class="btn blue" id="ph-login-qcc">扫码登录 · 企查查</button>
+        <button class="btn blue" id="ph-login-tyc">扫码登录 · 天眼查</button>
+        <button class="btn small ghost" id="ph-refresh">刷新状态</button>
+      </div>
+      <div id="ph-login-box" class="mt12" style="display:none">
+        <div id="ph-login-text" class="mb8"></div>
+        <div class="qr-box">
+          <img id="ph-qr" alt="登录二维码" style="display:none">
+          <div class="small muted" style="max-width:300px;line-height:1.8">
+            1. 点击「扫码登录」后，系统用浏览器打开该平台登录页并截取二维码在此显示；<br>
+            2. 用对应手机 App 扫码并确认登录；<br>
+            3. 登录成功后浏览器登录态会保存在数据目录（data/credit_phone），后续查电话自动复用；<br>
+            4. 若二维码过期，重新点击对应登录按钮即可。
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ OCR ============ -->
+  <div class="tab-pane" data-pane="ocr">
+    <div class="card">
+      <h2>验证码识别（OCR）</h2>
+      <div class="small muted mb8">用于四库平台 / 异常名单的验证码。默认优先使用远程 OCR 服务（与油猴脚本同一套 ocr 服务），远程不可用时自动回退本地 ddddocr 识别。</div>
+      <div class="form-grid">
+        <div class="form-row">
+          <label>识别模式</label>
+          <select data-key="mode" data-type="str">
+            <option value="" {% if settings.ocr.mode == '' %}selected{% endif %}>自动（优先远程，失败回退本地 ddddocr）</option>
+            <option value="remote" {% if settings.ocr.mode == 'remote' %}selected{% endif %}>仅远程 OCR 服务</option>
+            <option value="local" {% if settings.ocr.mode == 'local' %}selected{% endif %}>仅本地 ddddocr</option>
+          </select>
+        </div>
+        <div class="form-row"><label>远程 OCR 地址</label><input type="text" data-key="url" data-type="str" value="{{ settings.ocr.url }}" placeholder="https://ocr.rzdbaba.cc.cd:1000/api/ocr"></div>
+        <div class="form-row"><label>远程 OCR Token（可选）</label><input type="text" data-key="token" data-type="str" value="{{ settings.ocr.token }}" placeholder="如服务需要鉴权则填写"></div>
+      </div>
+      <div class="toolbar mt12"><button class="btn primary" data-save="ocr">保存 OCR 设置</button></div>
+    </div>
+  </div>
+
+  <!-- ============ 账号管理 ============ -->
+  <div class="tab-pane" data-pane="users">
+    <div class="card">
+      <h2>新增账号</h2>
+      <div class="form-grid">
+        <div class="form-row"><label>用户名</label><input type="text" id="u-name" placeholder="登录用户名"></div>
+        <div class="form-row"><label>初始密码（至少 6 位）</label><input type="text" id="u-pwd" placeholder="至少 6 位"></div>
+        <div class="form-row">
+          <label>角色</label>
+          <select id="u-role">
+            <option value="client">客户端（只能查询/复制电话）</option>
+            <option value="admin">管理端（全部权限）</option>
+          </select>
+        </div>
+        <div class="form-row"><label>显示名称（可选）</label><input type="text" id="u-display" placeholder="如：张工"></div>
+      </div>
+      <div class="toolbar mt12"><button class="btn primary" id="u-add">创建账号</button></div>
+    </div>
+    <div class="card">
+      <h2>账号列表</h2>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>#</th><th>用户名</th><th>角色</th><th>显示名称</th><th>状态</th><th>创建时间</th><th>最近登录</th><th>操作</th></tr></thead>
+          <tbody id="u-tb"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  // ---------- 标签页 ----------
+  function switchTab(name) {
+    document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === name); });
+    document.querySelectorAll('.tab-pane').forEach(function (p) { p.classList.toggle('active', p.getAttribute('data-pane') === name); });
+    if (name === 'phone') refreshPhoneStatus();
+    if (name === 'users') loadUsers();
+    if (history.replaceState) history.replaceState(null, '', '#' + name);
+  }
+  document.getElementById('tabs').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-tab]'); if (!b) return;
+    switchTab(b.getAttribute('data-tab'));
+  });
+
+  // ---------- 保存设置 ----------
+  function collectForm(pane, section) {
+    var out = {};
+    pane.querySelectorAll('[data-key]').forEach(function (el) {
+      var k = el.getAttribute('data-key'), t = el.getAttribute('data-type');
+      if (t === 'bool') out[k] = el.checked;
+      else if (t === 'int') out[k] = el.value === '' ? 0 : parseInt(el.value, 10);
+      else if (t === 'float') out[k] = el.value === '' ? 0 : parseFloat(el.value);
+      else if (t === 'list_int') out[k] = el.value.split(/[，,\s]+/).filter(function (x) { return x !== ''; }).map(Number).filter(function (x) { return !isNaN(x); });
+      else if (t === 'nullable_bool') out[k] = el.value === '' ? null : (el.value === 'true');
+      else out[k] = el.value;
+    });
+    if (section === 'phone') {
+      var srcs = [];
+      pane.querySelectorAll('.ph-src:checked').forEach(function (c) { srcs.push(c.value); });
+      out.sources = srcs;
+    }
+    return out;
+  }
+
+  document.addEventListener('click', async function (e) {
+    var btn = e.target.closest('button[data-save]');
+    if (!btn) return;
+    var section = btn.getAttribute('data-save');
+    var pane = btn.closest('.tab-pane');
+    var body = collectForm(pane, section);
+    btn.disabled = true;
+    try {
+      var r = await QA.api('/api/admin/settings/' + section, { method: 'POST', body: body });
+      QA.toast(r.message || '设置已保存', 'success');
+    } catch (ex) { QA.toast(ex.message, 'error'); }
+    btn.disabled = false;
+  });
+
+  // ---------- 电话状态 / 扫码登录 ----------
+  var loginPoll = null;
+  function srcPill(label, e) {
+    if (!e) return '<span class="pill gray">' + label + '：未知</span>';
+    var v = e.valid;
+    var cls = v === true ? 'green' : (v === false ? 'red' : 'gray');
+    var txt = v === true ? '已登录' : (v === false ? '未登录/已失效' : '未检查');
+    return '<span class="pill ' + cls + '">' + label + '：' + txt + '</span>' +
+      (e.checked_at ? ' <span class="small muted">检查于 ' + QA.esc(e.checked_at) + (e.message ? '（' + QA.esc(e.message) + '）' : '') + '</span>' : '');
+  }
+
+  async function refreshPhoneStatus() {
+    var box = document.getElementById('ph-status-box');
+    try {
+      var d = await QA.api('/api/admin/phone/status');
+      if (d.error) { box.innerHTML = '<span class="pill red">模块加载失败</span> <span class="small muted">' + QA.esc(d.error) + '</span>'; return; }
+      var a = d.auth || {};
+      box.innerHTML = srcPill('企查查', a.qcc) + '　' + srcPill('天眼查', a.tyc) +
+        '<div class="small muted mt8">数据目录：' + QA.esc(d.data_dir || '—') + '　模块版本：' + QA.esc(d.version || '—') +
+        (d.cache && d.cache.entries !== undefined ? '　缓存：' + d.cache.entries + ' 条' : '') + '</div>';
+      // 登录进度
+      var st = d.login || {};
+      var lbox = document.getElementById('ph-login-box');
+      if (st && st.source) {
+        lbox.style.display = 'block';
+        var stTxt = { running: '正在进行中…', done: '登录成功', failed: '登录失败', timeout: '超时未扫码', cancelled: '已取消' }[st.status] || st.status;
+        document.getElementById('ph-login-text').innerHTML = '<b>' + (st.source === 'qcc' ? '企查查' : '天眼查') + '</b> 扫码登录状态：<span class="pill ' + (st.status === 'done' ? 'green' : (st.status === 'failed' || st.status === 'timeout' ? 'red' : 'blue')) + '">' + QA.esc(stTxt) + '</span> ' +
+          '<span class="small muted">' + QA.esc(st.message || '') + '</span>';
+        var img = document.getElementById('ph-qr');
+        if (st.status === 'running') {
+          img.style.display = '';
+          img.src = '/api/admin/phone/qr/' + st.source + '?t=' + Date.now();
+        }
+        if (st.status === 'running' && !loginPoll) {
+          loginPoll = setInterval(refreshPhoneStatus, 3000);
+        } else if (st.status !== 'running' && loginPoll) {
+          clearInterval(loginPoll); loginPoll = null;
+          if (st.status === 'done') QA.toast('登录成功', 'success');
+        }
+      }
+    } catch (e) {
+      box.innerHTML = '<span class="pill red">读取失败</span> <span class="small muted">' + QA.esc(e.message) + '</span>';
+    }
+  }
+
+  document.getElementById('ph-refresh').onclick = refreshPhoneStatus;
+  document.getElementById('ph-check').onclick = async function () {
+    try {
+      var r = await QA.api('/api/admin/phone/check-login', { method: 'POST', body: {} });
+      QA.toast(r.message || '已开始检查登录态', 'success');
+      var jobId = r.job_id;
+      QA.pollJob(jobId, function (job) {
+        if (job.status === 'done') { QA.toast(job.message || '登录态检查完成', 'success', 5000); refreshPhoneStatus(); }
+        else if (job.status === 'failed') QA.toast(job.message || '检查失败', 'error', 5000);
+      }, 2000);
+    } catch (e) { QA.toast(e.message, 'error'); }
+  };
+  async function startLogin(src) {
+    try {
+      var r = await QA.api('/api/admin/phone/login', { method: 'POST', body: { source: src } });
+      QA.toast(r.message || '登录流程已启动', 'success');
+      document.getElementById('ph-login-box').style.display = 'block';
+      refreshPhoneStatus();
+    } catch (e) { QA.toast(e.message, 'error'); }
+  }
+  document.getElementById('ph-login-qcc').onclick = function () { startLogin('qcc'); };
+  document.getElementById('ph-login-tyc').onclick = function () { startLogin('tyc'); };
+
+  // ---------- 账号管理 ----------
+  async function loadUsers() {
+    var tb = document.getElementById('u-tb');
+    try {
+      var d = await QA.api('/api/admin/users');
+      var html = '';
+      (d.items || []).forEach(function (u) {
+        html += '<tr>' +
+          '<td>' + u.id + '</td><td><b>' + QA.esc(u.username) + '</b></td>' +
+          '<td><span class="pill ' + (u.role === 'admin' ? 'purple' : 'blue') + '">' + (u.role === 'admin' ? '管理端' : '客户端') + '</span></td>' +
+          '<td>' + QA.esc(u.display_name || '') + '</td>' +
+          '<td><span class="pill ' + (u.active ? 'green' : 'gray') + '">' + (u.active ? '启用' : '已停用') + '</span></td>' +
+          '<td class="small">' + QA.esc(QA.fmtTime(u.created_at)) + '</td>' +
+          '<td class="small">' + QA.esc(QA.fmtTime(u.last_login_at) || '从未') + '</td>' +
+          '<td>' +
+            '<button class="btn small" data-uact="pwd" data-id="' + u.id + '" data-uname="' + QA.esc(u.username) + '">重置密码</button> ' +
+            '<button class="btn small" data-uact="toggle" data-id="' + u.id + '" data-active="' + (u.active ? '1' : '0') + '">' + (u.active ? '停用' : '启用') + '</button> ' +
+            '<button class="btn small danger" data-uact="del" data-id="' + u.id + '" data-uname="' + QA.esc(u.username) + '">删除</button>' +
+          '</td></tr>';
+      });
+      tb.innerHTML = html || '<tr><td colspan="8" class="empty">暂无账号</td></tr>';
+    } catch (e) { tb.innerHTML = '<tr><td colspan="8" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; }
+  }
+
+  document.getElementById('u-add').onclick = async function () {
+    try {
+      var r = await QA.api('/api/admin/users', { method: 'POST', body: {
+        username: document.getElementById('u-name').value.trim(),
+        password: document.getElementById('u-pwd').value,
+        role: document.getElementById('u-role').value,
+        display_name: document.getElementById('u-display').value.trim()
+      } });
+      QA.toast(r.message, 'success');
+      ['u-name', 'u-pwd', 'u-display'].forEach(function (id) { document.getElementById(id).value = ''; });
+      loadUsers();
+    } catch (e) { QA.toast(e.message, 'error'); }
+  };
+
+  document.getElementById('u-tb').addEventListener('click', async function (e) {
+    var b = e.target.closest('button[data-uact]'); if (!b) return;
+    var id = b.getAttribute('data-id'), act = b.getAttribute('data-uact'), uname = b.getAttribute('data-uname');
+    if (act === 'pwd') {
+      var m = QA.modal({
+        title: '重置密码 · ' + uname, size: 'mid',
+        body: '<div class="form-row"><label>新密码（至少 6 位）</label><input type="password" id="rp-pwd"></div>',
+        footer: '<button class="btn" data-act="cancel">取消</button><button class="btn primary" data-act="ok">确定</button>'
+      });
+      m.foot.querySelector('[data-act=cancel]').onclick = m.close;
+      m.foot.querySelector('[data-act=ok]').onclick = async function () {
+        try {
+          var r = await QA.api('/api/admin/users/' + id, { method: 'PATCH', body: { password: document.getElementById('rp-pwd').value } });
+          QA.toast(r.message || '已重置', 'success'); m.close();
+        } catch (ex) { QA.toast(ex.message, 'error'); }
+      };
+    } else if (act === 'toggle') {
+      var active = b.getAttribute('data-active') === '1';
+      try {
+        var r2 = await QA.api('/api/admin/users/' + id, { method: 'PATCH', body: { active: !active } });
+        QA.toast(r2.message, 'success'); loadUsers();
+      } catch (ex) { QA.toast(ex.message, 'error'); }
+    } else if (act === 'del') {
+      if (!(await QA.confirmBox('确定删除账号「' + uname + '」吗？'))) return;
+      try {
+        var r3 = await QA.api('/api/admin/users/' + id + '/delete', { method: 'POST', body: {} });
+        QA.toast(r3.message, 'success'); loadUsers();
+      } catch (ex) { QA.toast(ex.message, 'error'); }
+    }
+  });
+
+  // 初始 tab
+  var h = (location.hash || '').replace('#', '');
+  if (h && document.querySelector('.tab-pane[data-pane="' + h + '"]')) switchTab(h);
+  else if (document.querySelector('.tab-pane[data-pane="alarm"]')) switchTab('alarm');
+  if (h === 'users') loadUsers();
+})();
+</script>
+{% endblock %}

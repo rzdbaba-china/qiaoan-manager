@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ basic.get('name') or '企业信息' }} · 企业信息</title>
+<style>
+  :root{
+    --blue:#16548f; --blue-d:#0e3a66; --blue-l:#e9f1fa; --blue-xl:#f4f8fd;
+    --ink:#1b2733; --muted:#66788a; --line:#e2e9f1; --bg:#f1f4f8; --card:#ffffff;
+    --red:#b83b32; --red-bg:#fdeeec; --red-line:#f4c7c2;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:"PingFang SC","Microsoft YaHei","Hiragino Sans GB","Source Han Sans SC",Arial,sans-serif;font-size:15px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+
+  /* ===== Hero ===== */
+  .hero{background:linear-gradient(135deg,#0d355e 0%,#16548f 58%,#1c6ab3 100%);color:#fff;position:relative;overflow:hidden}
+  .hero::after{content:"";position:absolute;right:-140px;top:-160px;width:520px;height:520px;border-radius:50%;background:radial-gradient(circle,rgba(255,255,255,.14),transparent 65%);pointer-events:none}
+  .hero-top{display:flex;justify-content:space-between;align-items:center;padding:16px 0;font-size:13px;color:rgba(255,255,255,.78);border-bottom:1px solid rgba(255,255,255,.14)}
+  .hero-top .brand{display:flex;align-items:center;gap:8px;letter-spacing:.4px}
+  .hero-top .brand i{width:8px;height:8px;border-radius:50%;background:#7fd1ff;display:inline-block;box-shadow:0 0 0 4px rgba(127,209,255,.22)}
+  .hero-main{padding:30px 0 34px}
+  .hero h1{margin:0 0 14px;font-size:32px;font-weight:700;letter-spacing:1px;line-height:1.3}
+  .hero-meta{display:flex;flex-wrap:wrap;gap:8px 10px}
+  .hm{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);font-size:13px;color:#eaf4ff}
+  .hm b{font-weight:600;color:#fff}
+  .hm.mono b{font-family:Consolas,"SFMono-Regular",Menlo,monospace;letter-spacing:.4px}
+
+  .facts{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:26px}
+  .fact{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:12px 14px}
+  .fact .k{font-size:12px;color:rgba(255,255,255,.72);letter-spacing:.4px}
+  .fact .v{font-size:20px;font-weight:700;margin-top:2px;line-height:1.3}
+  .fact .v small{font-size:12.5px;font-weight:400;color:rgba(255,255,255,.78);margin-left:4px}
+  .fact.alert{background:rgba(255,106,90,.16);border-color:rgba(255,160,148,.5)}
+  .fact.alert .v{color:#ffd9d3}
+
+  /* ===== Nav ===== */
+  .subnav{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);box-shadow:0 2px 10px rgba(16,52,92,.06)}
+  .subnav .wrap{display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none}
+  .subnav .wrap::-webkit-scrollbar{display:none}
+  .subnav a{padding:14px 16px;font-size:14.5px;color:#43556a;white-space:nowrap;border-bottom:2px solid transparent;transition:.15s}
+  .subnav a:hover{color:var(--blue)}
+  .subnav a.active{color:var(--blue);font-weight:600;border-bottom-color:var(--blue)}
+  .subnav .cnt{font-size:12px;color:#8496a8;margin-left:2px}
+
+  /* ===== Sections ===== */
+  main{padding:26px 0 40px}
+  section{scroll-margin-top:64px;margin-bottom:26px}
+  .sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 12px}
+  .sec-title{display:flex;align-items:center;gap:10px;margin:0;font-size:19px;font-weight:700;color:#15283c}
+  .sec-title::before{content:"";width:4px;height:20px;border-radius:2px;background:linear-gradient(180deg,#1c6ab3,#16548f)}
+  .sec-title .badge{font-size:12px;font-weight:500;color:var(--blue);background:var(--blue-l);padding:1px 9px;border-radius:999px}
+  .sec-desc{font-size:13px;color:var(--muted)}
+
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 1px 2px rgba(16,42,74,.04),0 6px 18px rgba(16,42,74,.04)}
+  .card-pad{padding:20px 22px}
+  .empty-note{padding:26px 22px;text-align:center;color:#8a9aab;font-size:14px}
+
+  /* info grid */
+  .info-cols{display:grid;grid-template-columns:1.18fr .82fr;gap:16px}
+  .info-card h3{margin:0 0 12px;font-size:14.5px;font-weight:600;color:var(--blue);display:flex;align-items:center;gap:8px}
+  .info-card h3::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--blue)}
+  .kv{display:grid;grid-template-columns:repeat(2,1fr);gap:0 22px}
+  .kv.one{grid-template-columns:1fr}
+  .kv-item{display:flex;gap:10px;padding:9px 0;border-bottom:1px dashed #e8eef5;font-size:14px}
+  .kv-item:last-child{border-bottom:none}
+  .kv-item.full{grid-column:1/-1}
+  .kv-item .k{flex:0 0 auto;min-width:112px;color:var(--muted);font-size:13.5px;white-space:nowrap}
+  .kv-item .v{flex:1;color:#1c2c3e;word-break:break-all}
+  .kv-item .v.strong{font-weight:600}
+  .kv-item .v.mono{font-family:Consolas,"SFMono-Regular",Menlo,monospace;letter-spacing:.3px}
+  .muted{color:#8a9aab}
+
+  /* qual summary */
+  .q-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}
+  .chip{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:#3d5166;background:#fff;border:1px solid var(--line);border-radius:999px;padding:3px 11px}
+  .chip b{color:var(--blue);font-weight:600}
+  .warn-bar{display:flex;align-items:flex-start;gap:8px;background:var(--red-bg);border:1px solid var(--red-line);color:#7f2a22;border-radius:9px;padding:9px 13px;font-size:13.5px;margin-bottom:14px}
+  .warn-bar .ico{flex:0 0 auto;width:16px;height:16px;margin-top:2px}
+  .warn-bar b{font-weight:700}
+  .warn-bar .sub{color:#9a5a53}
+
+  /* cert card */
+  .cert-card{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:14px;box-shadow:0 1px 2px rgba(16,42,74,.04)}
+  .cert-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:13px 18px;background:linear-gradient(90deg,#f5f9fe,#eef5fc);border-bottom:1px solid var(--line)}
+  .cert-title{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+  .cert-no{font-family:Consolas,"SFMono-Regular",Menlo,monospace;font-weight:700;font-size:15px;color:var(--blue-d);letter-spacing:.4px;margin-right:4px}
+  .cert-tag{font-size:12.5px;color:#41556a;background:#fff;border:1px solid #d9e5f2;padding:2px 9px;border-radius:6px}
+  .cert-count{font-size:13px;font-weight:600;color:var(--blue)}
+
+  /* tables */
+  .table-wrap{overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th{text-align:left;font-weight:600;color:#33495e;background:#f7fafd;padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap;font-size:13px}
+  td{padding:10px 14px;border-bottom:1px solid #edf2f7;vertical-align:middle}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:#f8fbff}
+  td.num, th.num{color:#8a9aab;width:56px;text-align:center;padding-left:8px;padding-right:8px}
+  td.qname{font-weight:500;color:#1b2c3e}
+  td.mono{font-family:Consolas,"SFMono-Regular",Menlo,monospace;font-size:13px;white-space:nowrap}
+  td.nw, th.nw{white-space:nowrap}
+  td.pname{font-weight:600;color:#15283c;white-space:nowrap}
+  table.tbl-p th, table.tbl-p td{padding:9px 11px;font-size:13.5px}
+
+  .pill{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;padding:2px 9px;border-radius:999px;white-space:nowrap;line-height:1.5}
+  .pill-bad{background:var(--red-bg);color:var(--red);border:1px solid var(--red-line)}
+  .pill-bad i{width:6px;height:6px;border-radius:50%;background:var(--red);display:inline-block}
+  .pill-muted{background:#f1f4f8;color:#7b8da0;border:1px solid #e3e9f0}
+  .pill.cls{font-weight:700;min-width:34px;justify-content:center;border:1px solid transparent}
+  .pa{background:#e8f1fb;color:#16548f;border-color:#c9ddf3}
+  .pb{background:#e9f6f1;color:#18794e;border-color:#bfe4d3}
+  .pc{background:#fdf3e2;color:#9a5b06;border-color:#f2ddb8}
+  .pn{background:#f1f4f8;color:#7b8da0;border-color:#e3e9f0}
+
+  .lvl{display:inline-block;font-size:12.5px;padding:1px 9px;border-radius:5px;font-weight:600;white-space:nowrap}
+  .lv1{background:#16548f;color:#fff}
+  .lv2{background:#e8f1fb;color:#16548f;border:1px solid #c9ddf3}
+  .lvn{background:#f1f4f8;color:#5f7387;border:1px solid #e3e9f0}
+
+  /* empty modules */
+  .empty-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .empty-card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .empty-num{font-size:22px;font-weight:700;color:#9aa9b8;line-height:1}
+  .empty-name{font-size:14px;font-weight:600;color:#33495e}
+  .empty-sub{font-size:12.5px;color:#94a3b3;margin-left:auto}
+  .empty-card.warn{border-color:var(--red-line);background:#fffafa}
+  .empty-card.warn .empty-num{color:var(--red)}
+  .empty-card.warn .empty-sub{color:var(--red)}
+
+  /* history */
+  .his-card{padding:0;overflow:hidden}
+  .his-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:13px 18px;background:linear-gradient(90deg,#f5f9fe,#eef5fc);border-bottom:1px solid var(--line)}
+  .his-head .tag{background:#fff;border:1px solid #d9e5f2;color:#41556a;font-size:12.5px;padding:2px 9px;border-radius:6px}
+  .his-head .tag.act{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+  .chg-row{display:flex;gap:14px;padding:11px 18px;border-bottom:1px dashed #e8eef5;font-size:14px}
+  .chg-row:last-of-type{border-bottom:none}
+  .chg-k{flex:0 0 92px;color:var(--muted);font-size:13.5px}
+  .chg-v{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+  .chg-v .old{color:#8393a5;text-decoration:line-through;text-decoration-color:#c2ccd8}
+  .chg-v .arrow{color:#9fb0c1}
+  .chg-v .new{color:#15283c;font-weight:500}
+  .his-foot{padding:10px 18px;background:#fafcfe;border-top:1px dashed var(--line);font-size:12.5px;color:#8496a8}
+  .his-none{padding:12px 18px;font-size:13px;color:#8496a8;background:#fafcfe;border-top:1px dashed var(--line)}
+
+  footer{padding:18px 0 34px;color:#8496a8;font-size:12.5px;line-height:1.9}
+  footer .line{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;border-top:1px solid var(--line);padding-top:14px}
+
+  .totop{position:fixed;right:22px;bottom:26px;width:40px;height:40px;border-radius:50%;background:#fff;border:1px solid var(--line);box-shadow:0 4px 14px rgba(16,42,74,.12);display:flex;align-items:center;justify-content:center;color:var(--blue);opacity:0;pointer-events:none;transition:.2s;z-index:60}
+  .totop.show{opacity:1;pointer-events:auto}
+  .totop:hover{background:var(--blue);color:#fff}
+
+  @media (max-width:900px){
+    .facts{grid-template-columns:repeat(2,1fr)}
+    .info-cols{grid-template-columns:1fr}
+    .empty-grid{grid-template-columns:repeat(2,1fr)}
+    .hero h1{font-size:25px}
+  }
+  @media (max-width:600px){
+    .empty-grid{grid-template-columns:1fr}
+    .kv{grid-template-columns:1fr}
+    .facts{grid-template-columns:1fr 1fr}
+    .fact .v{font-size:17px}
+  }
+  @media print{
+    body{background:#fff}
+    .subnav,.totop{display:none}
+    .card,.cert-card,.empty-card{box-shadow:none}
+    .hero{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+{% set abnormal = quals.get('abnormal_count', 0) or 0 %}
+{% set qtotal = quals.get('total', 0) or 0 %}
+{% set sl = basic.get('safety_license') or {} %}
+{% set att = basic.get('attendance') or {} %}
+
+<!-- ===== Hero ===== -->
+<header class="hero">
+  <div class="wrap">
+    <div class="hero-top">
+      <div class="brand"><i></i>河南省建筑市场监管公共服务平台 · 企业详情</div>
+      <div>数据采集：{{ fetched_at or '—' }}</div>
+    </div>
+    <div class="hero-main">
+      <h1>{{ basic.get('name') or '—' }}</h1>
+      <div class="hero-meta">
+        <span class="hm mono">统一社会信用代码 <b>{{ basic.get('credit_code') or '—' }}</b></span>
+        <span class="hm">法定代表人 <b>{{ basic.get('legal_rep') or '—' }}</b></span>
+        <span class="hm">注册属地 <b>{{ basic.get('reg_location') or '—' }}</b></span>
+        <span class="hm">登记注册类型 <b>{{ basic.get('reg_type') or '—' }}</b></span>
+      </div>
+
+      <div class="facts">
+        <div class="fact">
+          <div class="k">企业资质资格</div>
+          <div class="v">{{ qtotal }} 项 <small>{{ quals.get('cert_count', 0) or 0 }} 本证书</small></div>
+        </div>
+        <div class="fact">
+          <div class="k">资质等级结构</div>
+          <div class="v">壹级 {{ lv1 }} <small>贰级 {{ lv2 }} · 不分等级 {{ lvn }}</small></div>
+        </div>
+        <div class="fact {% if abnormal > 0 %}alert{% endif %}">
+          <div class="k">平台标注「注册人员不足」</div>
+          <div class="v">{{ abnormal }} 项 <small>另有 {{ qtotal - abnormal }} 项未标注</small></div>
+        </div>
+        <div class="fact">
+          <div class="k">三类人员</div>
+          <div class="v">{{ three|length }} 人 <small>注册人员 {{ summary.get('注册人员', 0) }} 人</small></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ===== Sub nav ===== -->
+<nav class="subnav">
+  <div class="wrap">
+    <a href="#basic" class="active">基本信息</a>
+    <a href="#quals">企业资质资格 <span class="cnt">{{ qtotal }}</span></a>
+    <a href="#persons">三类人员 <span class="cnt">{{ three|length }}</span></a>
+    <a href="#registered">注册人员 <span class="cnt">{{ regs|length }}</span></a>
+    <a href="#special">特种工人 <span class="cnt">{{ special|length }}</span></a>
+    <a href="#tech">技术工人 <span class="cnt">{{ tech|length }}</span></a>
+    <a href="#titles">职称人员 <span class="cnt">{{ titles|length }}</span></a>
+    <a href="#others">其他栏目 <span class="cnt">{{ modules|length }}</span></a>
+    <a href="#history">变更记录 <span class="cnt">{{ archives|length }}</span></a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+  <!-- ===== 基本信息 ===== -->
+  <section id="basic">
+    <div class="sec-head">
+      <h2 class="sec-title">基本信息</h2>
+      <span class="sec-desc">来自平台企业详情页头部公示信息</span>
+    </div>
+    <div class="info-cols">
+      <div class="card card-pad info-card">
+        <h3>工商登记信息</h3>
+        <div class="kv">
+          <div class="kv-item"><span class="k">统一社会信用代码</span><span class="v mono strong">{{ basic.get('credit_code') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">企业法定代表人</span><span class="v strong">{{ basic.get('legal_rep') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">登记注册类型</span><span class="v">{{ basic.get('reg_type') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">企业注册属地</span><span class="v">{{ basic.get('reg_location') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">成立日期</span><span class="v {% if not basic.get('established') %}muted{% endif %}">{{ basic.get('established') or '—（平台未公示）' }}</span></div>
+          <div class="kv-item"><span class="k">注册资本</span>
+            <span class="v strong">{% set cap = basic.get('registered_capital_wan') %}{% if cap is not none %}{{ cap }} 万元人民币{% else %}—{% endif %}</span>
+          </div>
+          <div class="kv-item full"><span class="k">企业经营地址</span><span class="v">{{ basic.get('address') or '—' }}</span></div>
+        </div>
+      </div>
+      <div class="card card-pad info-card">
+        <h3>安全生产许可证</h3>
+        <div class="kv one">
+          <div class="kv-item"><span class="k">许可证编号</span><span class="v mono strong">{{ sl.get('cert_no') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">发证日期</span><span class="v">{{ sl.get('issue_date') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">有效期至</span><span class="v strong">{{ sl.get('valid_until') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">证书状态</span><span class="v">{{ sl.get('status') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">项目经理平均考勤率</span><span class="v">{{ att.get('project_manager_rate') or '—' }}</span></div>
+          <div class="kv-item"><span class="k">建筑工人平均考勤率</span><span class="v">{{ att.get('worker_rate') or '—' }}</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 企业资质资格 ===== -->
+  <section id="quals">
+    <div class="sec-head">
+      <h2 class="sec-title">企业资质资格 <span class="badge">共 {{ qtotal }} 项 · {{ quals.get('cert_count', 0) or 0 }} 本证书</span></h2>
+      <span class="sec-desc">按资质证书分组展示</span>
+    </div>
+    <div class="q-bar">
+      <span class="chip"><b>等级</b> 壹级 {{ lv1 }} · 贰级 {{ lv2 }} · 不分等级 {{ lvn }}</span>
+      {% for cname, cnum in cats %}
+      <span class="chip"><b>{{ cname }}</b> {{ cnum }}</span>
+      {% endfor %}
+    </div>
+    {% if abnormal > 0 %}
+    <div class="warn-bar">
+      <svg class="ico" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="8.2" stroke="#b83b32" stroke-width="1.6"/><path d="M10 5.6v5.2" stroke="#b83b32" stroke-width="1.8" stroke-linecap="round"/><circle cx="10" cy="13.9" r="1.05" fill="#b83b32"/></svg>
+      <div>平台标注：<b>{{ abnormal }} 项</b>资质「注册人员不足」，<b>{{ qtotal - abnormal }} 项</b>未标注。企业当前注册人员 <b>{{ summary.get('注册人员', 0) }} 人</b>。<span class="sub">（资质状况取自平台“资质状况”列，仅汇总展示）</span></div>
+    </div>
+    {% endif %}
+    {% if certs %}
+    {% for cert in certs %}
+    <div class="cert-card">
+      <div class="cert-head">
+        <div class="cert-title">
+          <span class="cert-no">证书号 {{ cert.get('cert_no') or '—' }}</span>
+          {% if cert.get('organ') %}<span class="cert-tag">{{ cert.get('organ') }}</span>{% endif %}
+          {% if cert.get('issue_date') %}<span class="cert-tag">发证 {{ cert.get('issue_date') }}</span>{% endif %}
+          {% if cert.get('valid_until') %}<span class="cert-tag">有效期至 {{ cert.get('valid_until') }}</span>{% endif %}
+        </div>
+        <div class="cert-count">{{ cert.get('items', [])|length }} 项资质</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="num">序号</th><th>资质名称</th><th style="width:120px">等级</th><th style="width:170px">资质状况</th></tr></thead>
+          <tbody>
+            {% for it in cert.get('items', []) %}
+            {% set lvl = it.get('level') or '其他' %}
+            <tr>
+              <td class="num">{{ loop.index }}</td>
+              <td class="qname">{{ it.get('name') or '—' }}</td>
+              <td><span class="lvl {% if lvl == '壹级' %}lv1{% elif lvl == '贰级' %}lv2{% else %}lvn{% endif %}">{{ lvl }}</span></td>
+              <td>
+                {% if it.get('abnormal') %}<span class="pill pill-bad"><i></i>注册人员不足</span>
+                {% else %}<span class="pill pill-muted">{{ it.get('status') or '未标注' }}</span>{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="card empty-note">暂无资质数据</div>
+    {% endif %}
+  </section>
+
+  <!-- ===== 三类人员 ===== -->
+  <section id="persons">
+    <div class="sec-head">
+      <h2 class="sec-title">三类人员 <span class="badge">共 {{ three|length }} 人</span></h2>
+      <span class="sec-desc">安全资质证书 A / B / C 类</span>
+    </div>
+    {% if three %}
+    <div class="card">
+      <div class="table-wrap">
+        <table class="tbl-p">
+          <thead>
+            <tr>
+              <th class="num">序号</th><th>姓名</th><th>性别</th><th>类别</th>
+              <th>岗位 / 安全资质类别</th><th>职称</th><th>证书编号</th>
+              <th>发证日期</th><th>有效期至</th><th>发证单位</th><th>备注</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in three %}
+            {% set cc = p.get('cert_category') or '—' %}
+            {% set ccls = 'pa' if cc[:1] == 'A' else ('pb' if cc[:1] == 'B' else ('pc' if cc[:1] == 'C' else 'pn')) %}
+            <tr>
+              <td class="num">{{ loop.index }}</td>
+              <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td>{{ p.get('gender') or '—' }}</td>
+              <td><span class="pill cls {{ ccls }}">{{ cc }}</span></td>
+              <td>{{ p.get('post') or '—' }}</td>
+              <td>{{ p.get('title') or '—' }}</td>
+              <td class="mono">{{ p.get('cert_no') or '—' }}</td>
+              <td class="nw">{{ p.get('issue_date') or '—' }}</td>
+              <td class="nw">{{ p.get('valid_until') or '—' }}</td>
+              <td>{{ p.get('issuer') or '—' }}</td>
+              <td>{{ p.get('extra_text') or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% else %}
+    <div class="card empty-note">暂无三类人员数据</div>
+    {% endif %}
+  </section>
+
+  <!-- ===== 注册人员 ===== -->
+  <section id="registered">
+    <div class="sec-head">
+      <h2 class="sec-title">注册人员 <span class="badge">共 {{ regs|length }} 人</span></h2>
+      <span class="sec-desc">注册建造师等注册人员（注册类型及等级 / 注册专业 / 执业印章号 / 有效期）</span>
+    </div>
+    {% if regs %}
+    <div class="card">
+      <div class="table-wrap">
+        <table class="tbl-p">
+          <thead>
+            <tr>
+              <th class="num">序号</th><th>姓名</th><th>性别</th><th>注册类型及等级</th>
+              <th>注册专业</th><th>执业印章号 / 注册号</th><th>注册单位</th><th>有效期至</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in regs %}
+            <tr>
+              <td class="num">{{ loop.index }}</td>
+              <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td>{{ p.get('gender') or '—' }}</td>
+              <td>{{ p.get('cert_category') or '—' }}</td>
+              <td>{{ p.get('post') or '—' }}</td>
+              <td class="mono">{{ p.get('cert_no') or '—' }}</td>
+              <td>{{ p.get('issuer') or '—' }}</td>
+              <td class="nw">{{ p.get('valid_until') or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% else %}
+    <div class="card empty-note">暂无注册人员数据</div>
+    {% endif %}
+  </section>
+
+  <!-- ===== 特种工人 ===== -->
+  <section id="special">
+    <div class="sec-head">
+      <h2 class="sec-title">特种工人 <span class="badge">共 {{ special|length }} 人</span></h2>
+      <span class="sec-desc">特种作业人员（岗位类别 / 证书编号 / 有效期至）</span>
+    </div>
+    {% if special %}
+    <div class="card">
+      <div class="table-wrap">
+        <table class="tbl-p">
+          <thead>
+            <tr>
+              <th class="num">序号</th><th>姓名</th><th>性别</th><th>岗位类别（工种）</th>
+              <th>证书编号</th><th>发证日期</th><th>有效期至</th><th>发证单位</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in special %}
+            <tr>
+              <td class="num">{{ loop.index }}</td>
+              <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td>{{ p.get('gender') or '—' }}</td>
+              <td>{{ p.get('cert_category') or '—' }}</td>
+              <td class="mono">{{ p.get('cert_no') or '—' }}</td>
+              <td class="nw">{{ p.get('issue_date') or '—' }}</td>
+              <td class="nw">{{ p.get('valid_until') or '—' }}</td>
+              <td>{{ p.get('issuer') or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% else %}
+    <div class="card empty-note">暂无特种工人数据</div>
+    {% endif %}
+  </section>
+
+  <!-- ===== 技术工人 ===== -->
+  <section id="tech">
+    <div class="sec-head">
+      <h2 class="sec-title">技术工人 <span class="badge">共 {{ tech|length }} 人</span></h2>
+      <span class="sec-desc">技术工人（工种 / 证书编号 / 发证日期）</span>
+    </div>
+    {% if tech %}
+    <div class="card">
+      <div class="table-wrap">
+        <table class="tbl-p">
+          <thead>
+            <tr>
+              <th class="num">序号</th><th>姓名</th><th>性别</th><th>工种</th>
+              <th>证书编号</th><th>发证日期</th><th>单位</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in tech %}
+            <tr>
+              <td class="num">{{ loop.index }}</td>
+              <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td>{{ p.get('gender') or '—' }}</td>
+              <td>{{ p.get('cert_category') or '—' }}</td>
+              <td class="mono">{{ p.get('cert_no') or '—' }}</td>
+              <td class="nw">{{ p.get('issue_date') or '—' }}</td>
+              <td>{{ p.get('issuer') or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% else %}
+    <div class="card empty-note">暂无技术工人数据</div>
+    {% endif %}
+  </section>
+
+  <!-- ===== 职称人员 ===== -->
+  <section id="titles">
+    <div class="sec-head">
+      <h2 class="sec-title">职称人员 <span class="badge">共 {{ titles|length }} 人</span></h2>
+      <span class="sec-desc">专业技术人员（职称 / 证书编号 / 发证日期）</span>
+    </div>
+    {% if titles %}
+    <div class="card">
+      <div class="table-wrap">
+        <table class="tbl-p">
+          <thead>
+            <tr>
+              <th class="num">序号</th><th>姓名</th><th>性别</th><th>职称类别</th>
+              <th>职称</th><th>证书编号</th><th>发证日期</th><th>发证单位</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in titles %}
+            <tr>
+              <td class="num">{{ loop.index }}</td>
+              <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td>{{ p.get('gender') or '—' }}</td>
+              <td>{{ p.get('cert_category') or '—' }}</td>
+              <td>{{ p.get('title') or '—' }}</td>
+              <td class="mono">{{ p.get('cert_no') or '—' }}</td>
+              <td class="nw">{{ p.get('issue_date') or '—' }}</td>
+              <td>{{ p.get('issuer') or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% else %}
+    <div class="card empty-note">暂无职称人员数据</div>
+    {% endif %}
+  </section>
+
+  <!-- ===== 其他栏目 ===== -->
+  <section id="others">
+    <div class="sec-head">
+      <h2 class="sec-title">其他栏目</h2>
+      <span class="sec-desc">平台该企业页面其余栏目（数量为 0 表示暂无数据）</span>
+    </div>
+    <div class="empty-grid">
+      {% for mname, mcount in modules %}
+      <div class="empty-card{% if mname in warn_modules %} warn{% endif %}">
+        <div class="empty-num">{{ mcount }}</div>
+        <div class="empty-name">{{ mname }}</div>
+        <div class="empty-sub">{% if mcount == 0 %}暂无数据{% else %}条记录{% endif %}</div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- ===== 变更记录 ===== -->
+  <section id="history">
+    <div class="sec-head">
+      <h2 class="sec-title">资质证书变更记录 <span class="badge">{{ archives|length }} 条</span></h2>
+      <span class="sec-desc">证书「证书信息 → 办结历史」</span>
+    </div>
+    {% if archives %}
+    <div class="card his-card">
+      {% for a in archives %}
+      <div class="his-head">
+        <span class="cert-no">{{ a.get('cert_no') or '—' }}</span>
+        <span class="tag act">{{ a.get('type') or '变更' }}</span>
+        <span class="tag">办结日期 {{ a.get('date') or '—' }}</span>
+        {% if a.get('before_count') is not none and a.get('after_count') is not none %}
+        <span class="tag">资质数量 {{ a.get('before_count') }} → {{ a.get('after_count') }}</span>
+        {% endif %}
+      </div>
+      {% for c in a.get('changes', []) %}
+      <div class="chg-row">
+        <div class="chg-k">{{ c.get('field') or '变更项' }}</div>
+        <div class="chg-v"><span class="old">{{ c.get('before') or '—' }}</span><span class="arrow">→</span><span class="new">{{ c.get('after') or '—' }}</span></div>
+      </div>
+      {% else %}
+      <div class="his-none">{{ a.get('summary') or '该办结记录无结构化变更项' }}</div>
+      {% endfor %}
+      {% endfor %}
+      {% if no_archive_certs %}
+      <div class="his-foot">证书 {{ no_archive_certs|join('、') }} 暂无办结档案。</div>
+      {% endif %}
+    </div>
+    {% else %}
+    <div class="card empty-note">暂无资质证书变更记录</div>
+    {% endif %}
+  </section>
+
+</main>
+
+<footer class="wrap">
+  <div class="line">
+    <span>数据来源：河南省建筑市场监管公共服务平台（hngcjs.hnjs.henan.gov.cn）</span>
+    <span>采集时间：{{ fetched_at or '—' }} · 本页按「四库信息模板（企业信息页）」生成，数据以平台实时公示为准</span>
+  </div>
+</footer>
+
+<a class="totop" id="totop" href="#basic" aria-label="回到顶部">
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 12.5V3.5M8 3.5L3.8 7.7M8 3.5l4.2 4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+</a>
+
+<script>
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('.subnav a'));
+  var secs = links.map(function (a) { return document.querySelector(a.getAttribute('href')); });
+  function setActive(id) {
+    links.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+  }
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) setActive(e.target.id); });
+    }, { rootMargin: '-70px 0px -65% 0px', threshold: 0 });
+    secs.forEach(function (s) { if (s) io.observe(s); });
+  }
+  links.forEach(function (a) {
+    a.addEventListener('click', function () {
+      setActive(a.getAttribute('href').slice(1));
+    });
+  });
+  var top = document.getElementById('totop');
+  window.addEventListener('scroll', function () {
+    top.classList.toggle('show', window.scrollY > 480);
+  }, { passive: true });
+  top.addEventListener('click', function (e) {
+    e.preventDefault();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+})();
+</script>
+</body>
+</html>

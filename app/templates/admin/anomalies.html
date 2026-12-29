@@ -1,0 +1,310 @@
+{% extends "base.html" %}
+{% block title %}异常人员名单 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-head">
+    <h1>异常注册人员名单比对</h1>
+    <div class="sub">来源：hngcjs.hnjs.henan.gov.cn/site/sysCms/regPeersonError（平台每页固定 10 条，全量约 330+ 页，可断点续跑）</div>
+  </div>
+
+  <div class="stat-grid">
+    <div class="stat purple"><div class="num" id="st-total">{{ anomaly_stats.total }}</div><div class="lbl">异常记录（有效）</div></div>
+    <div class="stat"><div class="num" id="st-builders">{{ anomaly_stats.builders }}</div><div class="lbl">其中建造师（一/二级）</div></div>
+    <div class="stat red"><div class="num" id="st-hits">{{ anomaly_stats.hits }}</div><div class="lbl">命中我司已售公司</div></div>
+    <div class="stat red"><div class="num" id="st-new">{{ anomaly_stats.new_hits }}</div><div class="lbl">新命中（未查看）</div></div>
+    <div class="stat orange"><div class="num" id="st-companies">{{ anomaly_stats.hit_companies }}</div><div class="lbl">涉及我司公司数</div></div>
+    <div class="stat"><div class="num" style="font-size:15px;padding-top:6px" id="st-last">{{ anomaly_stats.last_complete_at or '从未全量完成' }}</div><div class="lbl">上次全量同步完成时间</div></div>
+  </div>
+
+  {% if not readonly %}
+  <div class="card">
+    <h2>名单同步 <span class="hint">（巨大名单，周期可在「系统设置 → 异常名单同步」调整；建议每天/每周低峰时段跑）</span></h2>
+    <div class="toolbar">
+      <button class="btn primary" id="btn-sync-full">开始 / 续跑：全量同步异常名单</button>
+      <span class="sep"></span>
+      <span class="small muted">快速核对我司某家公司：</span>
+      <input type="text" id="quick-corp" list="corp-list" placeholder="输入或选择注册单位名称（公司名称）" style="width:300px">
+      <datalist id="corp-list"></datalist>
+      <button class="btn" id="btn-quick">快速核对</button>
+    </div>
+    <div class="small muted mt8" id="progress-text">
+      {% if anomaly_stats.progress and anomaly_stats.progress.next_page %}
+      上次进度：已抓取到第 {{ anomaly_stats.progress.next_page }} 页（共 {{ anomaly_stats.progress.total_pages or '?' }} 页）。点击「全量同步」将从断点继续。
+      {% else %}
+      尚未开始或已完成。全量约 336 页，每页间隔默认 2.5 秒 + 抖动，每 40 页休息 45 秒，预计 30~50 分钟；中途可暂停/取消，下次从断点续跑。
+      {% endif %}
+    </div>
+    <div id="an-job" style="display:none;margin-top:12px;border-top:1px dashed var(--line);padding-top:12px">
+      <div id="an-job-progress"></div>
+      <div class="toolbar mt8">
+        <button class="btn small" id="an-pause">暂停</button>
+        <button class="btn small" id="an-resume" style="display:none">继续</button>
+        <button class="btn small danger" id="an-cancel">取消任务</button>
+      </div>
+      <pre class="logbox" id="an-log"></pre>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card" style="padding:12px 14px">
+    <div class="toolbar">
+      <input type="search" id="f-kw" placeholder="搜索：姓名 / 注册单位 / 印章号 / 专业 / 标注原因" style="width:280px">
+      <label class="inline"><input type="checkbox" id="f-only-hits"> 仅看我司已售公司命中</label>
+      <label class="inline"><input type="checkbox" id="f-builders" checked> 仅建造师（一/二级）</label>
+      <select id="f-ack">
+        <option value="">全部</option>
+        <option value="new">新命中（未查看）</option>
+        <option value="unack">未处理（仅命中）</option>
+        <option value="ack">已处理（仅命中）</option>
+      </select>
+      <select id="f-size">
+        <option value="50">每页 50 条</option>
+        <option value="100">每页 100 条</option>
+        <option value="200">每页 200 条</option>
+      </select>
+      <button class="btn primary" id="btn-search">查询</button>
+      {% if not readonly %}
+      <span class="sep"></span>
+      <a class="btn" id="btn-export" href="/api/admin/anomalies/export?builders_only=1">导出 Excel</a>
+      <button class="btn" id="btn-ack-all">全部标记已处理</button>
+      {% endif %}
+    </div>
+    <div class="toolbar mt8">
+      <span class="muted" id="an-summary">加载中…</span>
+    </div>
+    <div class="table-wrap mt8">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>姓名</th><th>注册类型</th><th>注册单位（平台）</th><th>注册专业</th><th>执业印章号</th>
+            <th>标注原因</th><th>有效期至</th><th>我司已售公司</th><th>命中状态</th>{% if not readonly %}<th>操作</th>{% endif %}
+          </tr>
+        </thead>
+        <tbody id="tb"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="pager" id="pager"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var RO = {{ 'true' if readonly else 'false' }};
+  var S = { page: 1, page_size: 50, keyword: '', only_hits: false, builders_only: true, ack: '', vip: false, company_id: '' };
+  var jobStop = null, curJob = null;
+
+  // 支持从主页 VIP 提醒直接带参数进入：?only_hits=1&vip=1&company_id=xx
+  (function () {
+    var u = new URLSearchParams(location.search);
+    if (u.get('only_hits') === '1') {
+      S.only_hits = true;
+      var cb = document.getElementById('f-only-hits'); if (cb) cb.checked = true;
+    }
+    if (u.get('vip') === '1') S.vip = true;
+    if (u.get('company_id')) S.company_id = u.get('company_id');
+    if (u.get('keyword')) { S.keyword = u.get('keyword'); var kw = document.getElementById('f-kw'); if (kw) kw.value = S.keyword; }
+  })();
+
+  function fmtTs(v) {
+    var n = Number(v);
+    if (!n) return '';
+    var d = new Date(n);
+    if (isNaN(d.getTime())) return '';
+    var p = function (x) { return (x < 10 ? '0' : '') + x; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  function filterQuery() {
+    var o = { page: S.page, page_size: S.page_size };
+    if (S.keyword) o.keyword = S.keyword;
+    if (S.only_hits) o.only_hits = '1';
+    if (S.builders_only) o.builders_only = '1'; else o.builders_only = '0';
+    if (S.ack !== '') o.ack = S.ack;
+    if (S.vip) o.vip = '1';
+    if (S.company_id) o.company_id = S.company_id;
+    return o;
+  }
+  function toQS(o) {
+    var p = new URLSearchParams();
+    Object.keys(o).forEach(function (k) { if (o[k] !== '' && o[k] !== undefined) p.set(k, o[k]); });
+    return p.toString();
+  }
+
+  async function load() {
+    var tb = document.getElementById('tb');
+    tb.innerHTML = '<tr><td colspan="10" class="empty">加载中…</td></tr>';
+    var d;
+    try { d = await QA.api('/api/admin/anomalies?' + toQS(filterQuery())); }
+    catch (e) { tb.innerHTML = '<tr><td colspan="10" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
+    var items = d.items || [];
+    var html = '';
+    items.forEach(function (r) {
+      var hitCls = r.is_hit ? (r.hit_is_new ? 'row-danger' : 'row-warn') : '';
+      var hitStatus = '';
+      if (r.is_hit) {
+        if (r.hit_ack) hitStatus = '<span class="pill gray">已处理</span>';
+        else if (r.hit_is_new) hitStatus = '<span class="pill red">新命中</span>';
+        else hitStatus = '<span class="pill amber">已命中</span>';
+      } else hitStatus = '<span class="muted">—</span>';
+      html += '<tr class="' + hitCls + '">' +
+        '<td><b>' + QA.esc(r.personname || '') + '</b></td>' +
+        '<td>' + QA.esc(r.specialty_label || '') + (r.score !== null && r.score !== undefined && r.score !== '' ? ' <span class="muted small">(' + QA.esc(r.score) + '分)</span>' : '') + '</td>' +
+        '<td class="wrap">' + QA.esc(r.corpname || '') + '</td>' +
+        '<td>' + QA.esc((r.zczy || '').replace(/,/g, '、')) + '</td>' +
+        '<td>' + QA.esc(r.stampnum || '') + '</td>' +
+        '<td class="wrap">' + QA.esc(r.label_reasons || '') + '</td>' +
+        '<td>' + QA.esc(fmtTs(r.effectdate)) + '</td>' +
+        '<td>' + (r.is_hit ? '<b style="color:#b91c1c">' + QA.esc(r.company_name || ('#' + r.hit_company_id)) + '</b>' + (r.hit_vip ? ' <span class="pill purple">VIP</span>' : '') : '<span class="muted">—</span>') + '</td>' +
+        '<td>' + hitStatus + '</td>' +
+        (RO ? '' : '<td>' + (r.is_hit && !r.hit_ack ? '<button class="btn small" data-ack="' + r.id + '">标记已处理</button>' : '') + '</td>') +
+        '</tr>';
+    });
+    tb.innerHTML = html || '<tr><td colspan="10" class="empty">' + (RO ? '暂无数据' : '暂无数据。可点击上方「开始 / 续跑：全量同步异常名单」从平台拉取。') + '</td></tr>';
+    document.getElementById('an-summary').innerHTML = '共 <b>' + d.total + '</b> 条，第 ' + d.page + ' / ' + d.pages + ' 页' +
+      (d.stats ? '　｜　全库有效记录 ' + d.stats.total + ' 条，命中 ' + d.stats.hits + ' 条（新命中 ' + d.stats.new_hits + '，VIP 命中 ' + (d.stats.vip_hits || 0) + '），涉及我司公司 ' + d.stats.hit_companies + ' 家' : '');
+    renderPager(d);
+
+    // 更新顶部统计
+    if (d.stats) {
+      document.getElementById('st-total').textContent = d.stats.total;
+      document.getElementById('st-builders').textContent = d.stats.builders;
+      document.getElementById('st-hits').textContent = d.stats.hits;
+      document.getElementById('st-new').textContent = d.stats.new_hits;
+      document.getElementById('st-companies').textContent = d.stats.hit_companies;
+      document.getElementById('st-last').textContent = d.stats.last_complete_at || '从未全量完成';
+    }
+    if (!RO) document.getElementById('btn-export').href = '/api/admin/anomalies/export?' + toQS(Object.assign(filterQuery(), { page: '', page_size: '' }));
+  }
+
+  function renderPager(d) {
+    var html = '<span class="total">共 ' + d.total + ' 条，' + d.pages + ' 页</span>';
+    html += '<button class="btn small" data-p="1"' + (d.page <= 1 ? ' disabled' : '') + '>首页</button>';
+    html += '<button class="btn small" data-p="' + (d.page - 1) + '"' + (d.page <= 1 ? ' disabled' : '') + '>上一页</button>';
+    html += '<span>第 <input type="number" id="pg" value="' + d.page + '" min="1" max="' + d.pages + '" style="width:70px;padding:3px 6px"> / ' + d.pages + ' 页</span>';
+    html += '<button class="btn small" data-p="' + (d.page + 1) + '"' + (d.page >= d.pages ? ' disabled' : '') + '>下一页</button>';
+    html += '<button class="btn small" data-p="' + d.pages + '"' + (d.page >= d.pages ? ' disabled' : '') + '>末页</button>';
+    var pg = document.getElementById('pager');
+    pg.innerHTML = html;
+    pg.querySelectorAll('button[data-p]').forEach(function (b) {
+      b.onclick = function () { S.page = Number(b.getAttribute('data-p')); load(); };
+    });
+    document.getElementById('pg').onchange = function () { S.page = Math.max(1, Math.min(d.pages, Number(this.value) || 1)); load(); };
+  }
+
+  document.getElementById('btn-search').onclick = function () {
+    S.keyword = document.getElementById('f-kw').value.trim();
+    S.only_hits = document.getElementById('f-only-hits').checked;
+    S.builders_only = document.getElementById('f-builders').checked;
+    S.ack = document.getElementById('f-ack').value;
+    S.page_size = Number(document.getElementById('f-size').value) || 50;
+    S.page = 1; load();
+  };
+  ['f-only-hits', 'f-builders', 'f-ack', 'f-size'].forEach(function (id) {
+    document.getElementById(id).addEventListener('change', function () { document.getElementById('btn-search').click(); });
+  });
+  document.getElementById('f-kw').addEventListener('keydown', function (e) { if (e.key === 'Enter') document.getElementById('btn-search').click(); });
+
+  if (!RO) {
+  document.getElementById('tb').addEventListener('click', async function (e) {
+    var b = e.target.closest('button[data-ack]');
+    if (!b) return;
+    try {
+      var r = await QA.api('/api/admin/anomalies/ack', { method: 'POST', body: { ids: [Number(b.getAttribute('data-ack'))] } });
+      QA.toast(r.message, 'success'); load();
+    } catch (ex) { QA.toast(ex.message, 'error'); }
+  });
+  document.getElementById('btn-ack-all').onclick = async function () {
+    if (!(await QA.confirmBox('确定把所有「命中我司已售公司」的异常记录都标记为已处理吗？'))) return;
+    try {
+      var r = await QA.api('/api/admin/anomalies/ack', { method: 'POST', body: { all: true } });
+      QA.toast(r.message, 'success'); load();
+    } catch (ex) { QA.toast(ex.message, 'error'); }
+  };
+
+  // ---------- 同步任务 ----------
+  function showAnJob(job) {
+    curJob = job;
+    var box = document.getElementById('an-job');
+    if (!job) { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    document.getElementById('an-job-progress').innerHTML = QA.progressHtml(job);
+    var logs = (job.logs || []).slice(-40).map(function (l) { return (l.ts || '').slice(11, 19) + '  ' + l.line; }).join('\n');
+    var pre = document.getElementById('an-log'); pre.textContent = logs; pre.scrollTop = pre.scrollHeight;
+    var running = ['running', 'queued', 'paused'].indexOf(job.status) >= 0;
+    document.getElementById('an-pause').style.display = (running && job.status !== 'paused') ? '' : 'none';
+    document.getElementById('an-resume').style.display = (job.status === 'paused') ? '' : 'none';
+    document.getElementById('an-cancel').style.display = running ? '' : 'none';
+  }
+
+  function watchAnJob(jobId) {
+    if (jobStop) { jobStop(); jobStop = null; }
+    jobStop = QA.pollJob(jobId, function (job) {
+      showAnJob(job);
+      if (job.status === 'done') { QA.toast(job.message || '异常名单同步完成', 'success', 6000); setTimeout(function () { location.reload(); }, 1200); }
+      else if (job.status === 'failed') { QA.toast(job.message || '同步失败', 'error', 6000); }
+    }, 2000);
+  }
+
+  document.getElementById('btn-sync-full').onclick = async function () {
+    var txt = '即将从平台全量拉取异常注册人员名单（每页 10 条、约 336 页、每页约需 3~4 秒 + 多次验证码，预计 30~50 分钟）。\n\n支持断点续跑：中途取消/失败后再次点击会从断点继续；任务运行时可暂停。\n\n确认开始？';
+    if (!(await QA.confirmBox(txt, '开始全量同步'))) return;
+    try {
+      var r = await QA.api('/api/admin/anomalies/sync', { method: 'POST', body: { mode: 'full', resume: true } });
+      QA.toast(r.message, 'success'); watchAnJob(r.job_id);
+    } catch (e) {
+      if (e.status === 409 && e.data && e.data.active_job_id) { QA.toast(e.message, 'warn'); watchAnJob(e.data.active_job_id); }
+      else QA.toast(e.message, 'error');
+    }
+  };
+  document.getElementById('btn-quick').onclick = async function () {
+    var name = document.getElementById('quick-corp').value.trim();
+    if (!name) { QA.toast('请输入或选择注册单位名称', 'warn'); return; }
+    try {
+      var r = await QA.api('/api/admin/anomalies/sync', { method: 'POST', body: { mode: 'quick', corpname: name } });
+      QA.toast(r.message, 'success'); watchAnJob(r.job_id);
+    } catch (e) {
+      if (e.status === 409 && e.data && e.data.active_job_id) { QA.toast(e.message, 'warn'); watchAnJob(e.data.active_job_id); }
+      else QA.toast(e.message, 'error');
+    }
+  };
+  document.getElementById('an-pause').onclick = async function () {
+    if (!curJob) return;
+    try { var r = await QA.api('/api/admin/jobs/' + curJob.id + '/pause', { method: 'POST', body: {} }); QA.toast(r.message, 'success'); } catch (e) { QA.toast(e.message, 'error'); }
+  };
+  document.getElementById('an-resume').onclick = async function () {
+    if (!curJob) return;
+    try { var r = await QA.api('/api/admin/jobs/' + curJob.id + '/resume', { method: 'POST', body: {} }); QA.toast(r.message, 'success'); } catch (e) { QA.toast(e.message, 'error'); }
+  };
+  document.getElementById('an-cancel').onclick = async function () {
+    if (!curJob) return;
+    if (!(await QA.confirmBox('确定取消当前同步任务吗？已抓取的页会保留，下次从断点继续。'))) return;
+    try { var r = await QA.api('/api/admin/jobs/' + curJob.id + '/cancel', { method: 'POST', body: {} }); QA.toast(r.message, 'success'); } catch (e) { QA.toast(e.message, 'error'); }
+  };
+
+  }
+
+  // 我司公司名称候选（用于快速核对）
+  async function fillCompanies() {
+    try {
+      var d = await QA.api('/api/admin/companies?page=1&page_size=500&sort=name');
+      var dl = document.getElementById('corp-list');
+      dl.innerHTML = (d.items || []).filter(function (r) { return r.name; }).map(function (r) {
+        return '<option value="' + QA.esc(r.name) + '"></option>';
+      }).join('');
+    } catch (e) {}
+  }
+
+  async function checkActive() {
+    try {
+      var r = await QA.api('/api/admin/jobs?limit=10');
+      var j = (r.items || []).find(function (x) { return x.kind === 'anomaly' && ['running', 'queued', 'paused'].indexOf(x.status) >= 0; });
+      if (j) watchAnJob(j.id);
+    } catch (e) {}
+  }
+
+  load();
+  if (!RO) { fillCompanies(); checkActive(); }
+})();
+</script>
+{% endblock %}

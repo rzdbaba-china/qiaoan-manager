@@ -1,0 +1,204 @@
+{% extends "base.html" %}
+{% block title %}任务中心 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-head">
+    <h1>任务中心</h1>
+    <div class="sub">批量查询、详尽信息、电话查询、异常名单同步都以后台任务运行；{% if readonly %}当前为只读查看（发起任务、暂停 / 继续 / 取消仅管理端可操作）{% else %}可暂停 / 继续 / 取消{% endif %}</div>
+  </div>
+
+  {% if not readonly %}
+  <div class="card">
+    <h2>发起批量查询（四库平台：安许 + 基础信息 + 资质列表） <span class="hint">各参数默认取「系统设置 → 定时查询」</span></h2>
+    <div class="form-grid">
+      <div class="form-row">
+        <label>查询范围</label>
+        <select id="j-scope">
+          <option value="stale">仅超过 N 天未查询的公司（按上次查询日期排查）</option>
+          <option value="missing">仅信息空缺的公司（名称/安许/资质等缺失）</option>
+          <option value="expiring">仅临近到期的公司（按安许/资质剩余天数）</option>
+          <option value="failed">仅上次查询失败的公司</option>
+          <option value="pending">仅待首次查询的公司</option>
+          <option value="all">全部公司</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>「超期未更新」天数 N</label>
+        <input type="number" id="j-stale" min="1" value="{{ settings.schedule.stale_days }}">
+        <div class="desc">上次查询（或录入）距今超过 N 天即视为需排查更新</div>
+      </div>
+      <div class="form-row">
+        <label>「临近到期」天数（expiring 范围用）</label>
+        <input type="number" id="j-expiring" min="1" value="{{ settings.schedule.expiring_days }}">
+      </div>
+    </div>
+    <div class="mt12">
+      <label class="inline"><input type="checkbox" id="j-override"> 使用下面的自定义参数覆盖本次任务的默认设置（不修改全局设置）</label>
+    </div>
+    <div class="form-grid mt8" id="j-override-box" style="opacity:.55">
+      <div class="form-row"><label>每家公司最小间隔（秒）</label><input type="number" step="0.1" id="o-interval" value="{{ settings.schedule.interval_seconds }}"></div>
+      <div class="form-row"><label>随机抖动上限（秒）</label><input type="number" step="0.1" id="o-jitter" value="{{ settings.schedule.jitter_seconds }}"></div>
+      <div class="form-row"><label>每批最多查询家数（0=不限）</label><input type="number" id="o-batch" value="{{ settings.schedule.batch_size }}"></div>
+      <div class="form-row"><label>两批之间休息（秒）</label><input type="number" id="o-rest" value="{{ settings.schedule.batch_rest_seconds }}"></div>
+      <div class="form-row"><label>每日最大查询家数（0=不限）</label><input type="number" id="o-daily" value="{{ settings.schedule.daily_limit }}"></div>
+      <div class="form-row"><label>运行时段开始（留空不限）</label><input type="text" id="o-start" value="{{ settings.schedule.active_start }}" placeholder="如 22:00"></div>
+      <div class="form-row"><label>运行时段结束</label><input type="text" id="o-end" value="{{ settings.schedule.active_end }}" placeholder="如 07:00"></div>
+    </div>
+    <div class="toolbar mt12">
+      <button class="btn primary" id="j-create">创建查询任务</button>
+      <span class="small muted">提示：平台对高频请求会限流（429）并需要频繁过验证码（3303），间隔建议不要低于 3 秒；可更长用于夜间大批量。</span>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card" style="padding:12px 14px">
+    <div class="toolbar mb8">
+      <span class="muted">最近任务（每 3 秒自动刷新）</span>
+      <span style="flex:1"></span>
+      <label class="inline"><input type="checkbox" id="auto-refresh" checked> 自动刷新</label>
+    </div>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>#</th><th>类型</th><th>标题</th><th>状态</th><th>进度</th><th>成功 / 失败</th><th>创建时间</th><th>开始 / 结束</th><th>操作</th></tr></thead>
+        <tbody id="tb"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var RO = {{ 'true' if readonly else 'false' }};
+  var KIND = { refresh: '批量查询', detail: '详尽信息', phone: '电话查询', anomaly: '异常名单', check_login: '登录态检查' };
+  var curJobId = null, detailStop = null, timer = null;
+
+  var ov = document.getElementById('j-override');
+  if (ov) ov.addEventListener('change', function () {
+    document.getElementById('j-override-box').style.opacity = this.checked ? '1' : '.55';
+  });
+
+  function statusPill(s) {
+    var m = QA.JOB_STATUS_MAP[s] || [s, 'gray'];
+    return '<span class="pill ' + m[1] + '">' + QA.esc(m[0]) + '</span>';
+  }
+
+  async function loadList() {
+    var tb = document.getElementById('tb');
+    try {
+      var d = await QA.api('/api/admin/jobs?limit=40');
+      var items = d.items || [];
+      var html = '';
+      items.forEach(function (j) {
+        var pct = j.total ? Math.min(100, Math.round(j.done * 100 / j.total)) : (j.status === 'done' ? 100 : 0);
+        var ops = '<button class="btn small blue" data-act="view" data-id="' + j.id + '">查看</button> ';
+        if (!RO) {
+          if (j.status === 'running' || j.status === 'queued') ops += '<button class="btn small" data-act="pause" data-id="' + j.id + '">暂停</button> ';
+          if (j.status === 'paused') ops += '<button class="btn small" data-act="resume" data-id="' + j.id + '">继续</button> ';
+          if (['running', 'queued', 'paused'].indexOf(j.status) >= 0) ops += '<button class="btn small danger" data-act="cancel" data-id="' + j.id + '">取消</button>';
+        }
+        html += '<tr>' +
+          '<td>' + j.id + '</td>' +
+          '<td>' + QA.esc(KIND[j.kind] || j.kind) + '</td>' +
+          '<td class="wrap">' + QA.esc(j.title || '') + '</td>' +
+          '<td>' + statusPill(j.status) + '</td>' +
+          '<td style="min-width:130px"><div class="progress" title="' + j.done + '/' + j.total + '"><div style="width:' + pct + '%"></div></div><span class="small muted">' + (j.total ? j.done + ' / ' + j.total : '') + '</span></td>' +
+          '<td>' + (j.ok_count || 0) + ' / ' + (j.fail_count || 0) + '</td>' +
+          '<td class="small">' + QA.esc(QA.fmtTime(j.created_at)) + '</td>' +
+          '<td class="small">' + QA.esc(QA.fmtTime(j.started_at) || '—') + '<br>' + QA.esc(QA.fmtTime(j.finished_at) || '—') + '</td>' +
+          '<td>' + ops + '</td></tr>';
+      });
+      tb.innerHTML = html || '<tr><td colspan="9" class="empty">暂无任务</td></tr>';
+    } catch (e) {
+      tb.innerHTML = '<tr><td colspan="9" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>';
+    }
+  }
+
+  document.getElementById('tb').addEventListener('click', async function (e) {
+    var b = e.target.closest('button[data-act]');
+    if (!b) return;
+    var id = Number(b.getAttribute('data-id')), act = b.getAttribute('data-act');
+    if (act === 'view') { openJob(id); return; }
+    try {
+      var r = await QA.api('/api/admin/jobs/' + id + '/' + act, { method: 'POST', body: {} });
+      QA.toast(r.message || '已发送指令', 'success'); loadList();
+      if (curJobId === id) openJob(id);
+    } catch (ex) { QA.toast(ex.message, 'error'); }
+  });
+
+  if (!RO) {
+    document.getElementById('j-create').onclick = async function () {
+    var scope = document.getElementById('j-scope').value;
+    var body = {
+      scope: scope,
+      override: {
+        stale_days: Number(document.getElementById('j-stale').value) || 30,
+        expiring_days: Number(document.getElementById('j-expiring').value) || 30
+      }
+    };
+    if (document.getElementById('j-override').checked) {
+      Object.assign(body.override, {
+        interval_seconds: Number(document.getElementById('o-interval').value),
+        jitter_seconds: Number(document.getElementById('o-jitter').value),
+        batch_size: Number(document.getElementById('o-batch').value),
+        batch_rest_seconds: Number(document.getElementById('o-rest').value),
+        daily_limit: Number(document.getElementById('o-daily').value),
+        active_start: document.getElementById('o-start').value.trim(),
+        active_end: document.getElementById('o-end').value.trim()
+      });
+    }
+    try {
+      var r = await QA.api('/api/admin/companies/refresh', { method: 'POST', body: body });
+      QA.toast(r.message, 'success'); loadList();
+    } catch (e) {
+      if (e.status === 409) QA.toast(e.message, 'warn'); else QA.toast(e.message, 'error');
+    }
+  };
+
+  }
+
+  // ---------- 任务详情 ----------
+  function renderJobModal(m, job) {
+    var params = JSON.stringify(job.params || {}, null, 1);
+    var html = QA.progressHtml(job);
+    html += '<div class="small muted mt8">创建：' + QA.esc(QA.fmtTime(job.created_at)) + '　开始：' + QA.esc(QA.fmtTime(job.started_at) || '—') + '　结束：' + QA.esc(QA.fmtTime(job.finished_at) || '—') + '　创建人：' + QA.esc(job.created_by || '系统') + '</div>';
+    html += '<div class="small muted mt8">参数：<code style="white-space:pre-wrap">' + QA.esc(params) + '</code></div>';
+    var items = job.items || [];
+    if (items.length) {
+      html += '<div class="subhead">明细（' + items.length + ' 项，最多显示 1000 项）</div><div class="table-wrap" style="max-height:240px"><table class="data"><thead><tr><th>对象</th><th>状态</th><th>结果说明</th><th>更新时间</th></tr></thead><tbody>';
+      items.forEach(function (it) {
+        var st = { done: ['完成', 'green'], error: ['失败', 'red'], skipped: ['跳过', 'gray'], running: ['处理中', 'blue'], pending: ['待处理', 'gray'] }[it.status] || [it.status, 'gray'];
+        html += '<tr><td>' + QA.esc(it.label || it.ref) + '</td><td><span class="pill ' + st[1] + '">' + QA.esc(st[0]) + '</span></td><td class="wrap">' + QA.esc(it.message || '') + '</td><td class="small">' + QA.esc((it.updated_at || '').slice(11, 19)) + '</td></tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+    html += '<div class="subhead">运行日志</div><pre class="logbox" id="jm-log"></pre>';
+    m.body.innerHTML = html;
+    var logEl = m.body.querySelector('#jm-log');
+    logEl.textContent = (job.logs || []).map(function (l) { return (l.ts || '').slice(11, 19) + '  ' + l.line; }).join('\n') || '（暂无日志）';
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function openJob(id) {
+    curJobId = id;
+    var m = QA.modal({ title: '任务 #' + id + ' 详情', size: 'wide', body: '<div class="empty">加载中…</div>', onClose: function () { curJobId = null; if (detailStop) { detailStop(); detailStop = null; } } });
+    if (detailStop) { detailStop(); detailStop = null; }
+    detailStop = QA.pollJob(id, function (job) {
+      if (!m.el.isConnected) return;
+      renderJobModal(m, job);
+    }, 1500);
+  }
+
+  // 定时刷新列表
+  timer = setInterval(function () {
+    if (document.getElementById('auto-refresh').checked && !document.hidden) loadList();
+  }, 3000);
+
+  loadList();
+  (function () {
+    var u = new URLSearchParams(location.search);
+    if (u.get('job')) openJob(Number(u.get('job')));
+  })();
+})();
+</script>
+{% endblock %}

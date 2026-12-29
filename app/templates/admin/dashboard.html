@@ -1,0 +1,193 @@
+{% extends "base.html" %}
+{% block title %}仪表盘 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-head">
+    <h1>仪表盘</h1>
+    <div class="sub">当前时间：{{ now }}　｜　版本 v{{ version }}</div>
+  </div>
+
+  {% if backup_overdue and not readonly %}
+  <div class="banner warn">
+    <span><b>备份提醒：</b>{{ backup_msg }}，请到「资料备份」页面手动创建一次完整备份。</span>
+    <a class="btn small primary" href="/admin/backup">前往备份</a>
+  </div>
+  {% endif %}
+
+  {% if vip_info and vip_info.vip_total %}
+  <div class="card" id="vip-alerts" style="border:1px solid #d8c7f7;background:#fbf9ff">
+    <h2>VIP 客户组提醒
+      <span class="hint">（共 {{ vip_info.vip_total }} 家 VIP 客户；每天 {% if settings.vip.auto_daily %}{{ settings.vip.daily_time }} 自动更新四库信息{% else %}自动更新已关闭{% endif %}）</span>
+    </h2>
+    {% if vip_info.anomaly %}
+    <div class="banner danger" style="margin-bottom:10px">
+      <span><b>异常人员名单命中 VIP 客户组：</b>共 {{ vip_info.anomaly_company_count }} 家 VIP 公司、{{ vip_info.anomaly_person_count }} 条记录，请优先处理！</span>
+      <a class="btn small danger" href="/admin/anomalies?only_hits=1&vip=1">查看 VIP 异常名单</a>
+    </div>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>VIP 公司名称</th><th>统一信用代码</th><th>命中人数</th><th>异常人员（专业 / 标注原因）</th><th>操作</th></tr></thead>
+        <tbody>
+        {% for a in vip_info.anomaly %}
+        <tr class="row-danger">
+          <td><b>{{ a.company_name }}</b>{% if a.new_count %} <span class="pill red">新增 {{ a.new_count }}</span>{% endif %}</td>
+          <td style="font-family:Consolas,monospace">{{ a.credit_code }}</td>
+          <td><span class="pill red">{{ a.persons|length }}</span></td>
+          <td class="wrap">
+            {% for p in a.persons[:8] %}{{ p.personname }}{% if p.zczy %}（{{ p.zczy }}{% if p.label_reasons %} / {{ p.label_reasons }}{% endif %}）{% elif p.label_reasons %}（{{ p.label_reasons }}）{% endif %}{% if not loop.last %}；{% endif %}{% endfor %}{% if a.persons|length > 8 %}… 等 {{ a.persons|length }} 人{% endif %}
+          </td>
+          <td class="nowrap"><a class="btn small" href="/admin/anomalies?only_hits=1&vip=1&company_id={{ a.company_id }}">查看名单</a></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if vip_info.expiry %}
+    <div class="banner warn" style="margin-bottom:10px">
+      <span><b>VIP 客户组安许 / 资质到期提醒：</b>到期前 {{ vip_info.remind_days }} 天（半年）内或已过期共 <b>{{ vip_info.expiry_count }}</b> 家</span>
+      <a class="btn small" href="/admin/alerts">查看到期预警</a>
+    </div>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>VIP 公司名称</th><th>统一信用代码</th><th>提醒项</th><th>到期时间</th><th>剩余天数</th><th>人员是否充足</th><th>电话</th><th>操作</th></tr></thead>
+        <tbody>
+        {% for r in vip_info.expiry %}
+        <tr class="{{ 'row-danger' if r.safety_alert.level >= 4 or r.qual_alert.level >= 4 else 'row-warn' }}">
+          <td><b>{{ r.name or '（未命名）' }}</b></td>
+          <td style="font-family:Consolas,monospace">{{ r.credit_code }}</td>
+          <td>{% for it in r.vip_expiry_items %}<span class="pill {{ 'red' if it.days <= 7 else ('orange' if it.days <= 60 else 'amber') }}">{{ it.kind }}</span> {% endfor %}</td>
+          <td>{% for it in r.vip_expiry_items %}<div>{{ it.kind }}：{{ it.date or '—' }}</div>{% endfor %}</td>
+          <td>{% for it in r.vip_expiry_items %}<div>{% if it.days < 0 %}<span class="pill red">已过期 {{ -it.days }} 天</span>{% else %}<span class="pill {{ 'red' if it.days <= 7 else ('orange' if it.days <= 60 else 'amber') }}">{{ it.days }} 天</span>{% endif %}</div>{% endfor %}</td>
+          <td>{{ r.personnel_sufficient or '未知' }}</td>
+          <td>{% if r.phone %}<span class="phone-text">{{ r.phone }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td class="nowrap"><a class="btn small blue" href="/admin/companies?vip=1&q={{ r.credit_code }}">查看公司</a></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if not vip_info.anomaly and not vip_info.expiry %}
+    <div class="empty">VIP 客户组目前没有异常名单命中，也没有 {{ vip_info.remind_days }} 天内到期（含已过期）的安许或资质。</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <div class="stat-grid">
+    <a class="stat blue" href="/admin/companies"><div class="num">{{ stats.total }}</div><div class="lbl">已售公司总数</div></a>
+    <a class="stat green" href="/admin/companies?status=ok"><div class="num">{{ stats.ok }}</div><div class="lbl">信息正常</div></a>
+    <a class="stat amber" href="/admin/alerts"><div class="num">{{ stats.safety_alert }}</div><div class="lbl">安许到期预警</div></a>
+    <a class="stat orange" href="/admin/alerts"><div class="num">{{ stats.qual_alert }}</div><div class="lbl">资质到期预警</div></a>
+    <a class="stat red" href="/admin/companies?alarm=urgent"><div class="num">{{ stats.safety_expired + stats.qual_expired }}</div><div class="lbl">已过期（条次）</div></a>
+    <a class="stat red" href="/admin/companies?alarm=any"><div class="num">{{ stats.insufficient }}</div><div class="lbl">人员不足</div></a>
+    <a class="stat amber" href="/admin/companies?missing=1"><div class="num">{{ stats.missing_info }}</div><div class="lbl">信息空缺</div></a>
+    <a class="stat red" href="/admin/companies?status=error"><div class="num">{{ stats.error }}</div><div class="lbl">查询失败</div></a>
+    <a class="stat" href="/admin/companies?status=pending"><div class="num">{{ stats.pending }}</div><div class="lbl">待首次查询</div></a>
+    <a class="stat" href="/admin/companies?stale_days=30"><div class="num">{{ stats.stale_30 }}</div><div class="lbl">超 30 天未更新</div></a>
+    <a class="stat" href="/admin/companies?alarm=any"><div class="num">{{ stats.no_phone }}</div><div class="lbl">暂无电话</div></a>
+    <a class="stat purple" href="/admin/anomalies?only_hits=1"><div class="num">{{ anomaly_stats.new_hits }}</div><div class="lbl">异常名单新命中（共 {{ anomaly_stats.hits }}）</div></a>
+    <a class="stat purple" href="/admin/companies?vip=1"><div class="num">{{ stats.vip_total }}</div><div class="lbl">VIP 客户组</div></a>
+    {% if not readonly %}
+    <a class="stat red" href="/admin/abnormal"><div class="num">{{ stats.abnormal }}</div><div class="lbl">异常公司（待人工处理）</div></a>
+    {% endif %}
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>正在进行的任务 <span class="hint">（点击进入任务中心）</span></h2>
+      {% if active_jobs %}
+      <div id="active-jobs">
+        {% for j in active_jobs %}
+        <div class="mb8" data-job="{{ j.id }}" data-status="{{ j.status }}">
+          <div style="display:flex;justify-content:space-between">
+            <span><span class="pill blue" data-role="status">{{ j.status }}</span> <a href="/admin/jobs?job={{ j.id }}">#{{ j.id }} {{ j.title }}</a></span>
+            <span class="muted small" data-role="progress">{{ j.done }}/{{ j.total }}</span>
+          </div>
+          <div class="progress mt8"><div data-role="bar" style="width:{% if j.total %}{{ (j.done * 100 / j.total)|round|int }}{% else %}5{% endif %}%"></div></div>
+          <div class="small muted mt8" data-role="msg">{{ j.message }}</div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty">当前没有运行中的任务</div>
+      {% endif %}
+      <div class="mt12">
+        <a class="btn small" href="/admin/companies">去查询公司信息</a>
+        {% if not readonly %}<a class="btn small" href="/admin/anomalies">同步异常名单</a>{% endif %}
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>消息通知 <span class="hint">（任务完成 / 新命中 / 备份提醒）</span></h2>
+      {% if notifications %}
+      <div style="max-height:300px;overflow:auto">
+      <table class="data">
+        <tbody>
+        {% for n in notifications %}
+        <tr style="{{ 'opacity:.55;' if n.is_read else '' }}">
+          <td style="white-space:nowrap" class="muted small">{{ n.created_at[5:16] if n.created_at else '' }}</td>
+          <td><span class="pill {{ 'red' if n.level == 'error' else ('amber' if n.level == 'warn' else ('green' if n.level == 'success' else 'blue')) }}">{{ n.kind }}</span></td>
+          <td class="wrap"><b>{{ n.title }}</b>{% if n.content %}<div class="small muted">{{ n.content }}</div>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% else %}
+      <div class="empty">暂无通知</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>最近调度记录</h2>
+    {% if scheduler_runs %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>任务</th><th>开始</th><th>结束</th><th>状态</th><th>说明</th></tr></thead>
+        <tbody>
+        {% for r in scheduler_runs %}
+        <tr>
+          <td>{{ r.task }}</td><td>{{ r.started_at }}</td><td>{{ r.finished_at or '—' }}</td>
+          <td><span class="pill {{ 'green' if r.status == 'done' else 'gray' }}">{{ r.status }}</span></td>
+          <td class="wrap">{{ r.detail }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">调度器尚未触发过自动任务（可在「系统设置」中开启定时查询 / 异常名单自动同步）</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var box = document.getElementById('active-jobs');
+  if (!box) return;
+  var ids = Array.from(box.querySelectorAll('[data-job]')).map(function (el) { return el.getAttribute('data-job'); });
+  var timer = setInterval(async function () {
+    var alive = 0;
+    for (var i = 0; i < ids.length; i++) {
+      try {
+        var j = await QA.api('/api/admin/jobs/' + ids[i]);
+        var el = box.querySelector('[data-job="' + ids[i] + '"]');
+        if (!el) continue;
+        var st = QA.JOB_STATUS_MAP[j.status] || [j.status, 'gray'];
+        el.querySelector('[data-role=status]').textContent = st[0];
+        el.querySelector('[data-role=progress]').textContent = j.total ? (j.done + '/' + j.total) : '';
+        el.querySelector('[data-role=bar]').style.width = (j.total ? Math.min(100, Math.round(j.done * 100 / j.total)) : (j.status === 'done' ? 100 : 5)) + '%';
+        el.querySelector('[data-role=msg]').textContent = j.message || '';
+        if (['done', 'failed', 'cancelled'].indexOf(j.status) < 0) alive++;
+      } catch (e) { alive++; }
+    }
+    if (!alive) { clearInterval(timer); setTimeout(function () { location.reload(); }, 1200); }
+  }, 2500);
+})();
+</script>
+{% endblock %}

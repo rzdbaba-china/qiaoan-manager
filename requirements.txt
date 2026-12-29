@@ -1,0 +1,11 @@
+# 侨安已售公司信息管理系统 依赖
+fastapi>=0.110
+uvicorn>=0.27
+jinja2>=3.1
+requests>=2.31
+beautifulsoup4>=4.12
+openpyxl>=3.1
+# 验证码：远程 OCR 不可用时回退本地识别
+ddddocr>=1.5.6,<2
+# 电话模块（企查查/天眼查）浏览器自动化
+DrissionPage>=4.1.0

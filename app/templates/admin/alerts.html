@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}到期预警 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-head">
+    <h1>安许 / 资质到期预警</h1>
+    <div class="sub">预警阈值：安许 {{ settings.alarm.safety_days|join(' / ') }} 天　｜　资质 {{ settings.alarm.qual_days|join(' / ') }} 天{% if not readonly %}　｜　在「系统设置 → 到期报警」中自定义{% endif %}</div>
+  </div>
+
+  <div class="stat-grid" id="alert-stats"></div>
+
+  <div class="card" style="padding:12px 14px">
+    <div class="toolbar">
+      <input type="search" id="kw" placeholder="搜索公司名称 / 信用代码 / 证书编号" style="width:300px">
+      <button class="btn primary" id="btn-search">查询</button>
+      {% if not readonly %}
+      <span class="sep"></span>
+      <a class="btn" id="btn-export" href="/api/admin/companies/export?alarm=any&format=xlsx">导出预警清单 Excel</a>
+      <a class="btn ghost" href="/admin/settings#alarm">调整报警阈值 →</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card" style="padding:12px 14px">
+    <div class="table-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>公司名称</th><th>统一信用代码</th>
+            <th>安许编号</th><th>安许到期时间</th><th>剩余天数</th>
+            <th>资质证书编号</th><th>资质到期时间</th><th>剩余天数</th>
+            <th>资质状态</th><th>人员是否充足</th><th>电话</th><th>备注</th>
+          </tr>
+        </thead>
+        <tbody id="tb"><tr><td colspan="12" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  async function load() {
+    var kw = document.getElementById('kw').value.trim();
+    var tb = document.getElementById('tb');
+    tb.innerHTML = '<tr><td colspan="12" class="empty">加载中…</td></tr>';
+    var d;
+    try { d = await QA.api('/api/admin/alerts?keyword=' + encodeURIComponent(kw)); }
+    catch (e) { tb.innerHTML = '<tr><td colspan="12" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
+    var items = d.items || [];
+    var safetyAlert = 0, qualAlert = 0, both = 0, urgent = 0, expired = 0;
+    var html = '';
+    items.forEach(function (r) {
+      var sl = r.safety_alert ? r.safety_alert.level : 0, ql = r.qual_alert ? r.qual_alert.level : 0;
+      if (sl >= 1) safetyAlert++; if (ql >= 1) qualAlert++;
+      if (sl >= 1 && ql >= 1) both++;
+      if (sl >= 3 || ql >= 3) urgent++;
+      if (sl >= 4 || ql >= 4) expired++;
+      var cls = (sl >= 4 || ql >= 4) ? 'row-danger' : 'row-warn';
+      html += '<tr class="' + cls + '">' +
+        '<td><b>' + QA.esc(r.name || '—') + '</b>' + (r.vip ? ' <span class="pill purple">VIP</span>' : '') + '</td>' +
+        '<td style="font-family:Consolas,monospace">' + QA.esc(r.credit_code) + '</td>' +
+        '<td>' + QA.esc(r.safety_cert_no || '—') + '</td>' +
+        '<td>' + QA.cell('safety_valid_until', r) + '</td>' +
+        '<td>' + QA.cell('safety_days_left', r) + '</td>' +
+        '<td><span class="ellipsis" title="' + QA.esc(r.qual_cert_nos || '') + '">' + QA.esc(r.qual_cert_nos || '—') + '</span></td>' +
+        '<td>' + QA.cell('qual_valid_until', r) + '</td>' +
+        '<td>' + QA.cell('qual_days_left', r) + '</td>' +
+        '<td>' + QA.cell('qual_status', r) + '</td>' +
+        '<td>' + QA.cell('personnel_sufficient', r) + '</td>' +
+        '<td>' + QA.cell('phone', r) + '</td>' +
+        '<td><span class="ellipsis" title="' + QA.esc(r.note || '') + '">' + QA.esc(r.note || '') + '</span></td>' +
+        '</tr>';
+    });
+    tb.innerHTML = html || '<tr><td colspan="12" class="empty">当前阈值范围内没有需要预警的公司</td></tr>';
+    document.getElementById('alert-stats').innerHTML =
+      '<div class="stat amber"><div class="num">' + items.length + '</div><div class="lbl">预警范围内公司数</div></div>' +
+      '<div class="stat amber"><div class="num">' + safetyAlert + '</div><div class="lbl">安许预警</div></div>' +
+      '<div class="stat orange"><div class="num">' + qualAlert + '</div><div class="lbl">资质预警</div></div>' +
+      '<div class="stat"><div class="num">' + both + '</div><div class="lbl">安许与资质同时预警</div></div>' +
+      '<div class="stat orange"><div class="num">' + urgent + '</div><div class="lbl">紧急（≤7天或已过期）</div></div>' +
+      '<div class="stat red"><div class="num">' + expired + '</div><div class="lbl">已过期</div></div>';
+  }
+  document.getElementById('btn-search').onclick = load;
+  document.getElementById('kw').addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+  load();
+})();
+</script>
+{% endblock %}

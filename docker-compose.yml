@@ -1,0 +1,22 @@
+services:
+  qiaoan-manager:
+    build: .
+    image: qiaoan-manager:latest
+    container_name: qiaoan-manager
+    restart: always
+    ports:
+      - "${QA_WEB_PORT:-8690}:8000"
+    environment:
+      TZ: Asia/Shanghai
+      QA_PORT: "8000"
+      # 首次启动时用于创建默认账号（admin / client），部署时请务必改成强密码
+      QA_ADMIN_PASSWORD: "${QA_ADMIN_PASSWORD:-admin123}"
+      QA_CLIENT_PASSWORD: "${QA_CLIENT_PASSWORD:-client123}"
+      # 验证码 OCR（auto=先远程后本地 ddddocr）
+      QA_OCR_URL: "${QA_OCR_URL:-https://ocr.rzdbaba.cc.cd:1000/api/ocr}"
+      QA_OCR_MODE: "${QA_OCR_MODE:-auto}"
+      QA_OCR_TOKEN: "${QA_OCR_TOKEN:-}"
+    volumes:
+      # 数据卷：qiaoan.db、backups、credit_phone（浏览器登录态/缓存/日志）
+      - ./data:/app/data
+    shm_size: "1gb"

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · {{ app_name }}</title>
+<link rel="stylesheet" href="/static/app.css?v={{ version }}">
+</head>
+<body class="login-body">
+<div class="login-card">
+  <h1>{{ app_short }} · 已售公司信息管理系统</h1>
+  <div class="sub">请使用管理员或客户端账号登录</div>
+  <form id="login-form" autocomplete="off">
+    <div class="field"><label>用户名</label><input type="text" id="username" required autofocus></div>
+    <div class="field"><label>密码</label><input type="password" id="password" required></div>
+    <button type="submit" class="btn primary" id="login-btn">登 录</button>
+    <div class="err" id="login-err"></div>
+  </form>
+  <div class="tip">管理端可录入公司、导出数据与系统设置；<br>客户端仅可查询重要信息（除电话外不可复制）。</div>
+</div>
+<script src="/static/app.js?v={{ version }}"></script>
+<script>
+document.getElementById('login-form').addEventListener('submit', async function (e) {
+  e.preventDefault();
+  var btn = document.getElementById('login-btn'), err = document.getElementById('login-err');
+  err.textContent = ''; btn.disabled = true; btn.textContent = '登录中…';
+  try {
+    var r = await QA.api('/api/login', { method: 'POST', body: {
+      username: document.getElementById('username').value.trim(),
+      password: document.getElementById('password').value } });
+    location.href = r.redirect || '/';
+  } catch (ex) {
+    err.textContent = ex.message || '登录失败';
+    btn.disabled = false; btn.textContent = '登 录';
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,258 @@
+{% extends "base.html" %}
+{% block title %}异常公司 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-head">
+    <h1>异常公司（待人工处理）</h1>
+    <div class="sub">录入的已售公司在四库平台（hngcjs.hnjs.henan.gov.cn）查不到任何信息时，会自动收纳到这里并移出正常公司列表，不参与日常批量查询；请管理员人工核实后选择「重新查询」「恢复为正常」或「删除」。</div>
+  </div>
+
+  <div class="card" style="padding:12px 14px">
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="搜索：信用代码 / 名称 / 备注" style="width:280px">
+      <button class="btn primary" id="btn-search">查询</button>
+      <span class="sep"></span>
+      <button class="btn" id="btn-refresh-all">重新查询全部异常公司</button>
+      <span class="sep"></span>
+      <label class="inline"><input type="checkbox" id="chk-all"> 全选本页</label>
+      <span class="muted small">已选 <b id="sel-count">0</b> 家</span>
+      <button class="btn" id="btn-refresh-sel">重新查询选中</button>
+      <button class="btn" id="btn-restore-sel">恢复选中为正常</button>
+      <button class="btn danger" id="btn-del-sel">删除选中</button>
+    </div>
+    <div class="small muted mt8">说明：重新查询后若四库仍查不到任何信息，会继续留在异常公司；若查到信息则自动移出并恢复正常。</div>
+  </div>
+
+  <div id="job-bar" class="card" style="display:none;padding:12px 14px;border-color:#bcd3f0;background:#f7faff">
+    <div id="job-progress"></div>
+    <div class="toolbar mt8" id="job-actions">
+      <button class="btn small" data-jact="pause">暂停</button>
+      <button class="btn small" data-jact="resume" style="display:none">继续</button>
+      <button class="btn small danger" data-jact="cancel">取消任务</button>
+      <button class="btn small ghost" data-jact="hide">隐藏</button>
+      <a class="btn small ghost" id="job-link" href="/admin/jobs">查看详情</a>
+    </div>
+  </div>
+
+  <div class="card" style="padding:12px 14px">
+    <div class="toolbar mb8"><span id="summary" class="muted">加载中…</span></div>
+    <div class="table-wrap">
+      <table class="data" id="tbl">
+        <thead>
+          <tr>
+            <th style="width:34px"><input type="checkbox" id="chk-all-head" title="全选本页"></th>
+            <th>统一社会信用代码</th>
+            <th>公司名称</th>
+            <th>备注</th>
+            <th>纳入异常时间</th>
+            <th>异常说明</th>
+            <th>最近尝试时间</th>
+            <th>最近错误</th>
+            <th style="min-width:280px">操作</th>
+          </tr>
+        </thead>
+        <tbody id="tb"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var rowsById = {};
+  var selected = new Set();
+  var curJob = null, jobStop = null;
+
+  function updateSelCount() {
+    var el = document.getElementById('sel-count');
+    if (el) el.textContent = selected.size;
+  }
+
+  async function load() {
+    var q = document.getElementById('q').value.trim();
+    var summary = document.getElementById('summary');
+    summary.textContent = '加载中…';
+    var params = new URLSearchParams({ abnormal: '1', page: '1', page_size: '500', sort: 'name' });
+    if (q) params.set('q', q);
+    var d;
+    try { d = await QA.api('/api/admin/companies?' + params.toString()); }
+    catch (e) { summary.textContent = '加载失败：' + e.message; QA.toast(e.message, 'error'); return; }
+    rowsById = {};
+    selected.clear(); updateSelCount();
+    var items = d.items || [];
+    items.forEach(function (r) { rowsById[r.id] = r; });
+    if (!items.length) {
+      document.getElementById('tb').innerHTML = '<tr><td colspan="9" class="empty">当前没有异常公司（四库平台查不到任何信息的已售公司会自动收纳到这里）</td></tr>';
+    } else {
+      var html = '';
+      items.forEach(function (r) {
+        html += '<tr data-id="' + r.id + '">' +
+          '<td><input type="checkbox" class="row-chk" data-id="' + r.id + '"></td>' +
+          '<td style="font-family:Consolas,monospace">' + QA.esc(r.credit_code) + '</td>' +
+          '<td>' + (r.name ? '<b>' + QA.esc(r.name) + '</b>' : '<span class="muted">（平台未返回名称）</span>') + '</td>' +
+          '<td>' + (r.note ? QA.esc(r.note) : '<span class="muted">—</span>') + '</td>' +
+          '<td class="nowrap">' + QA.esc(r.abnormal_at || '—') + '</td>' +
+          '<td class="wrap">' + QA.esc(r.abnormal_reason || '—') + '</td>' +
+          '<td class="nowrap">' + QA.esc(r.last_attempt_at || '—') + '</td>' +
+          '<td class="wrap">' + (r.last_error ? QA.esc(r.last_error) : '<span class="muted">—</span>') + '</td>' +
+          '<td class="nowrap">' +
+            '<button class="btn small blue" data-act="retry" data-id="' + r.id + '">重新查询</button> ' +
+            '<button class="btn small" data-act="restore" data-id="' + r.id + '">恢复为正常</button> ' +
+            '<button class="btn small" data-act="edit" data-id="' + r.id + '">编辑</button> ' +
+            '<button class="btn small danger" data-act="del" data-id="' + r.id + '">删除</button>' +
+          '</td></tr>';
+      });
+      document.getElementById('tb').innerHTML = html;
+    }
+    document.getElementById('chk-all').checked = false;
+    document.getElementById('chk-all-head').checked = false;
+    summary.innerHTML = '共 <b>' + d.total + '</b> 家异常公司（待管理员人工处理）';
+  }
+
+  function selIds() { return Array.from(selected); }
+
+  // 勾选
+  function setAll(checked) {
+    document.querySelectorAll('#tb .row-chk').forEach(function (cb) {
+      cb.checked = checked;
+      var id = Number(cb.getAttribute('data-id'));
+      if (checked) selected.add(id); else selected.delete(id);
+    });
+    document.getElementById('chk-all').checked = checked;
+    document.getElementById('chk-all-head').checked = checked;
+    updateSelCount();
+  }
+  document.getElementById('chk-all').onchange = function () { setAll(this.checked); };
+  document.getElementById('chk-all-head').onchange = function () { setAll(this.checked); };
+  document.getElementById('tb').addEventListener('change', function (e) {
+    var cb = e.target.closest('.row-chk'); if (!cb) return;
+    var id = Number(cb.getAttribute('data-id'));
+    if (cb.checked) selected.add(id); else selected.delete(id);
+    updateSelCount();
+  });
+
+  // 任务条
+  function showJob(job) {
+    curJob = job;
+    var bar = document.getElementById('job-bar');
+    if (!job) { bar.style.display = 'none'; return; }
+    bar.style.display = 'block';
+    document.getElementById('job-progress').innerHTML = QA.progressHtml(job);
+    document.getElementById('job-link').href = '/admin/jobs?job=' + job.id;
+    var running = ['running', 'queued', 'paused'].indexOf(job.status) >= 0;
+    document.getElementById('job-actions').style.display = running ? 'flex' : 'none';
+    var pb = bar.querySelector('[data-jact=pause]'), rb = bar.querySelector('[data-jact=resume]');
+    if (pb && rb) {
+      if (job.status === 'paused') { pb.style.display = 'none'; rb.style.display = ''; }
+      else { pb.style.display = ''; rb.style.display = 'none'; }
+    }
+  }
+  document.getElementById('job-actions').addEventListener('click', async function (e) {
+    var b = e.target.closest('button[data-jact]'); if (!b || !curJob) return;
+    var a = b.getAttribute('data-jact');
+    if (a === 'hide') { showJob(null); return; }
+    try {
+      var r = await QA.api('/api/admin/jobs/' + curJob.id + '/' + a, { method: 'POST', body: {} });
+      QA.toast(r.message || '已发送指令', 'success'); showJob(r.job || curJob);
+    } catch (ex) { QA.toast(ex.message, 'error'); }
+  });
+  function watchJob(jobId) {
+    if (jobStop) { jobStop(); jobStop = null; }
+    jobStop = QA.pollJob(jobId, function (job) {
+      showJob(job);
+      if (job.status === 'done') { QA.toast(job.message || '任务完成', 'success', 6000); load(); }
+      else if (job.status === 'failed') { QA.toast(job.message || '任务失败', 'error', 6000); load(); }
+    }, 1500);
+  }
+  async function startRefresh(body) {
+    try {
+      var r = await QA.api('/api/admin/companies/refresh', { method: 'POST', body: body });
+      QA.toast(r.message || '已创建查询任务', 'success');
+      if (r.job_id) watchJob(r.job_id);
+    } catch (e) {
+      if (e.status === 409) {
+        QA.toast(e.message, 'warn');
+        if (e.data && e.data.active_job_id) watchJob(e.data.active_job_id);
+      } else QA.toast(e.message, 'error');
+    }
+  }
+
+  // 按钮
+  document.getElementById('btn-search').onclick = load;
+  document.getElementById('q').addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+  document.getElementById('btn-refresh-all').onclick = function () {
+    if (!Object.keys(rowsById).length) { QA.toast('当前没有异常公司', 'warn'); return; }
+    startRefresh({ scope: 'abnormal' });
+  };
+  document.getElementById('btn-refresh-sel').onclick = function () {
+    if (!selected.size) { QA.toast('请先勾选公司', 'warn'); return; }
+    startRefresh({ ids: selIds() });
+  };
+  document.getElementById('btn-restore-sel').onclick = async function () {
+    if (!selected.size) { QA.toast('请先勾选公司', 'warn'); return; }
+    if (!(await QA.confirmBox('确定把选中的 ' + selected.size + ' 家异常公司恢复为正常公司吗？\n恢复后会回到「公司列表」，不再自动查询；如需重新核验请点「重新查询」。'))) return;
+    var n = 0;
+    for (var i = 0; i < selIds().length; i++) {
+      try { await QA.api('/api/admin/companies/' + selIds()[i] + '/restore', { method: 'POST', body: {} }); n++; } catch (e) { QA.toast(e.message, 'error'); }
+    }
+    if (n) QA.toast('已恢复 ' + n + ' 家为正常公司', 'success');
+    load();
+  };
+  document.getElementById('btn-del-sel').onclick = async function () {
+    if (!selected.size) { QA.toast('请先勾选公司', 'warn'); return; }
+    if (!(await QA.confirmBox('确定删除选中的 ' + selected.size + ' 家异常公司吗？删除后不可恢复（可先做备份）。'))) return;
+    try {
+      var r = await QA.api('/api/admin/companies/delete', { method: 'POST', body: { ids: selIds() } });
+      QA.toast(r.message, 'success'); load();
+    } catch (e) { QA.toast(e.message, 'error'); }
+  };
+
+  // 行内操作
+  document.getElementById('tb').addEventListener('click', async function (e) {
+    var btn = e.target.closest('button[data-act]'); if (!btn) return;
+    var id = Number(btn.getAttribute('data-id'));
+    var row = rowsById[id]; if (!row) return;
+    var act = btn.getAttribute('data-act');
+    if (act === 'retry') { startRefresh({ ids: [id] }); }
+    else if (act === 'restore') {
+      if (!(await QA.confirmBox('确定把「' + (row.name || row.credit_code) + '」恢复为正常公司吗？\n恢复后会回到「公司列表」。'))) return;
+      try {
+        var r = await QA.api('/api/admin/companies/' + id + '/restore', { method: 'POST', body: {} });
+        QA.toast(r.message || '已恢复', 'success'); load();
+      } catch (ex) { QA.toast(ex.message, 'error'); }
+    } else if (act === 'edit') { openEdit(row); }
+    else if (act === 'del') {
+      if (!(await QA.confirmBox('确定删除「' + (row.name || row.credit_code) + '」吗？删除后不可恢复（可先做备份）。'))) return;
+      try {
+        var r2 = await QA.api('/api/admin/companies/delete', { method: 'POST', body: { ids: [id] } });
+        QA.toast(r2.message, 'success'); load();
+      } catch (ex) { QA.toast(ex.message, 'error'); }
+    }
+  });
+
+  function openEdit(row) {
+    var m = QA.modal({
+      title: '编辑异常公司 · ' + row.credit_code, size: 'mid',
+      body: '<div class="form-grid">' +
+        '<div class="form-row"><label>统一社会信用代码</label><input type="text" value="' + QA.esc(row.credit_code) + '" disabled></div>' +
+        '<div class="form-row"><label>公司名称（人工核实后可填写）</label><input type="text" id="e-name" value="' + QA.esc(row.name || '') + '"></div>' +
+        '<div class="form-row"><label>备注</label><input type="text" id="e-note" value="' + QA.esc(row.note || '') + '"></div>' +
+        '</div><div class="small muted mt8">保存后仍留在异常公司；如需放回正常公司列表，请点「恢复为正常」。</div>',
+      footer: '<button class="btn" data-act="cancel">取消</button><button class="btn primary" data-act="ok">保存</button>'
+    });
+    m.foot.querySelector('[data-act=cancel]').onclick = m.close;
+    m.foot.querySelector('[data-act=ok]').onclick = async function () {
+      try {
+        var r = await QA.api('/api/admin/companies/' + row.id, { method: 'PATCH', body: {
+          name: document.getElementById('e-name').value.trim(), note: document.getElementById('e-note').value.trim()
+        } });
+        QA.toast(r.message || '已保存', 'success'); m.close(); load();
+      } catch (e) { QA.toast(e.message, 'error'); }
+    };
+  }
+
+  load();
+})();
+</script>
+{% endblock %}

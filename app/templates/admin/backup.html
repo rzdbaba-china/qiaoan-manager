@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}资料备份 · {{ app_name }}{% endblock %}
+{% block body %}
+<div class="page">
+  <div class="page-head">
+    <h1>资料备份与恢复</h1>
+    <div class="sub">备份内容：完整数据库（公司、详尽信息、异常名单、任务、账号、设置）。备份文件为 zip，可下载保存到本地或异地。</div>
+  </div>
+
+  <div class="card">
+    <h2>备份提醒周期</h2>
+    <div class="toolbar">
+      <label class="inline">每隔 <input type="number" id="remind-days" min="0" value="{{ settings.backup.remind_days }}" style="width:80px"> 天提醒管理端手动备份（0 = 不提醒）</label>
+      <button class="btn primary" id="save-remind">保存</button>
+      <span class="sep"></span>
+      <span class="muted small">上次备份：<b id="last-backup">{{ settings.backup.last_backup_at or '尚未备份' }}</b></span>
+      <span class="muted small" id="last-ago"></span>
+    </div>
+    <div class="small muted mt8">开启后：超过提醒周期未备份时，仪表盘会显示黄色提醒条，并在消息通知中提示管理员。</div>
+  </div>
+
+  <div class="card">
+    <h2>立即创建完整备份</h2>
+    <div class="toolbar">
+      <input type="text" id="bk-note" placeholder="备份备注（可选），如：12月月度备份" style="width:300px">
+      <button class="btn primary" id="btn-create">立即备份并下载</button>
+    </div>
+    <div id="bk-result" class="mt12"></div>
+  </div>
+
+  <div class="card">
+    <h2>备份记录 <span class="hint">（保存在服务器 data/backups/ 目录，可点击下载到本地）</span></h2>
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>#</th><th>文件名 / 说明</th><th>类型</th><th>大小</th><th>备注</th><th>时间</th><th>操作人</th><th>操作</th></tr></thead>
+        <tbody id="bk-tb">
+          {% for b in backups %}
+          <tr>
+            <td>{{ b.id }}</td>
+            <td><b>{{ b.filename }}</b>{% if not b.exists and b.kind != 'import' %} <span class="pill red">文件已丢失</span>{% endif %}</td>
+            <td>
+              {% if b.kind == 'manual' %}<span class="pill blue">手动</span>
+              {% elif b.kind == 'scheduled' %}<span class="pill purple">定时</span>
+              {% elif b.kind == 'pre_import' %}<span class="pill amber">导入前自动</span>
+              {% elif b.kind == 'import' %}<span class="pill gray">导入记录</span>
+              {% else %}<span class="pill gray">{{ b.kind }}</span>{% endif %}
+            </td>
+            <td>{{ '%.1f KB'|format((b.size or 0) / 1024) }}</td>
+            <td class="wrap">{{ b.note or '' }}</td>
+            <td>{{ b.created_at }}</td>
+            <td>{{ b.created_by or '' }}</td>
+            <td>{% if b.exists and b.kind != 'import' %}<a class="btn small" href="/api/admin/backups/download/{{ b.filename }}">下载</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+          {% if not backups %}<tr><td colspan="8" class="empty">还没有备份记录。建议立即创建一次完整备份。</td></tr>{% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" style="border-color:#f3c4c4;background:#fffafa">
+    <h2 style="color:#b91c1c">从备份文件导入（完整恢复）</h2>
+    <div class="small muted mb8">导入会用备份包里的数据<b>完整覆盖</b>当前系统的数据库（公司、详尽信息、异常名单、任务记录、账号、设置）。导入前系统会自动把当前数据备份一份（类型「导入前自动」），以防误操作。</div>
+    <div class="toolbar">
+      <input type="file" id="imp-file" accept=".zip,application/zip">
+      <label class="inline"><input type="checkbox" id="imp-ack"> 我已知晓会覆盖当前数据</label>
+      <button class="btn danger" id="btn-import">导入并恢复</button>
+    </div>
+    <div id="imp-result" class="mt12"></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  function fmtSize(n) { return (Number(n || 0) / 1024).toFixed(1) + ' KB'; }
+  var last = document.getElementById('last-backup').textContent.trim();
+  if (last && last !== '尚未备份') {
+    var m = last.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+    if (m) {
+      var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+      var days = Math.floor((Date.now() - d.getTime()) / 86400000);
+      document.getElementById('last-ago').textContent = days <= 0 ? '（今天）' : '（距今 ' + days + ' 天）';
+    }
+  }
+
+  document.getElementById('save-remind').onclick = async function () {
+    try {
+      var r = await QA.api('/api/admin/settings/backup', { method: 'POST', body: { remind_days: Number(document.getElementById('remind-days').value) || 0 } });
+      QA.toast(r.message || '已保存', 'success');
+    } catch (e) { QA.toast(e.message, 'error'); }
+  };
+
+  document.getElementById('btn-create').onclick = async function () {
+    var btn = this; btn.disabled = true; btn.textContent = '正在备份…';
+    try {
+      var r = await QA.api('/api/admin/backups/create', { method: 'POST', body: { note: document.getElementById('bk-note').value.trim() } });
+      QA.toast(r.message || '备份已生成', 'success', 5000);
+      // 自动下载
+      var a = document.createElement('a');
+      a.href = r.download; a.download = r.filename; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { location.reload(); }, 1200);
+    } catch (e) { QA.toast(e.message, 'error'); btn.disabled = false; btn.textContent = '立即备份并下载'; }
+  };
+
+  document.getElementById('btn-import').onclick = async function () {
+    var f = document.getElementById('imp-file').files[0];
+    if (!f) { QA.toast('请先选择备份 zip 文件', 'warn'); return; }
+    if (!document.getElementById('imp-ack').checked) { QA.toast('请先勾选「我已知晓会覆盖当前数据」', 'warn'); return; }
+    if (!/\.zip$/i.test(f.name)) { QA.toast('只支持 .zip 备份文件', 'warn'); return; }
+    if (!(await QA.confirmBox('确定用文件「' + f.name + '」（' + fmtSize(f.size) + '）完整覆盖当前系统数据吗？\n\n导入前会自动备份当前数据；导入完成后需要重新登录。', '确认导入恢复'))) return;
+    var btn = this; btn.disabled = true; btn.textContent = '导入中…';
+    try {
+      var buf = await f.arrayBuffer();
+      var r = await QA.api('/api/admin/backups/import', { method: 'POST', raw: true, body: buf, headers: { 'Content-Type': 'application/zip', 'X-Filename': encodeURIComponent(f.name) } });
+      document.getElementById('imp-result').innerHTML = '<div class="banner success">' + QA.esc(r.message || '导入成功') + '</div><div class="small muted">即将跳转到登录页，请重新登录…</div>';
+      QA.toast('导入成功，请重新登录', 'success', 4000);
+      setTimeout(function () { location.href = '/login'; }, 2500);
+    } catch (e) {
+      document.getElementById('imp-result').innerHTML = '<div class="banner danger">' + QA.esc(e.message || '导入失败') + '</div>';
+      QA.toast(e.message, 'error'); btn.disabled = false; btn.textContent = '导入并恢复';
+    }
+  };
+})();
+</script>
+{% endblock %}
