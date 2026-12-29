@@ -97,28 +97,41 @@ qiaoan-manager/
 - 导入：校验 zip/数据库完整性/必要表 → **自动生成一份「导入前自动」备份** → 覆盖数据库并恢复设置 → 需重新登录。
 - 提醒：`backup.remind_days`（默认 7 天，0=关闭）；超期未备份时仪表盘显示提醒条 + 消息通知；调度器每天最多提醒一次。
 
-## 四、Docker 化与部署（用户确认本机测试 OK 后再执行）
+## 四、Docker 化与部署（已上线）
 
-本机当前没有 Docker CLI，以下步骤在部署机执行：
+- GitHub 仓库（私有）：<https://github.com/rzdbaba-china/qiaoan-manager>（`main` 分支即当前源码）
+- 服务器：`192.168.50.138`（Debian 13，Docker 29 / Compose v5），SSH 入口 `rzdbaba.cc.cd:1020`（root）
+- 部署目录：`/docker/qiaoan-manager`（源码 + `docker-compose.yml` + `.env` + `data/` 数据卷）
+- 访问地址：<http://192.168.50.138:8692>（宿主机 8692 → 容器 8000，健康检查 `/healthz`）
+- 容器 / 镜像：`qiaoan-manager` / `qiaoan-manager:latest`（约 2.07GB，含 chromium、fonts-noto-cjk、ddddocr）
+- `.env`（权限 600，**不进仓库**）：`QA_WEB_PORT=8692`、`QA_ADMIN_PASSWORD`、`QA_CLIENT_PASSWORD`（首次启动时用于创建 admin/client 默认账号；服务器上的实际密码见服务器 `/docker/qiaoan-manager/.env`）
+- Dockerfile 已将 apt 源换为腾讯云、pip 源换为清华（服务器直连 deb.debian.org / 阿里云均实测被限速）
 
-```bash
-cd qiaoan-manager
-# 可先在项目目录创建 .env 覆盖默认值（docker compose 会自动读取）
-# QA_WEB_PORT=8690
-# QA_ADMIN_PASSWORD=强密码
-# QA_CLIENT_PASSWORD=强密码
-docker compose up -d --build     # compose 内已设置 restart: always
-docker compose logs -f --tail 100
+### 本机一键更新（推荐）
+
+```powershell
+cd C:\Users\rzdba\Desktop\侨安业务管理系统\qiaoan-manager
+$env:SSH_PASS = "<服务器 root 密码>"    # 不写进仓库
+python deploy.py                        # 打包上传源码 + docker compose up -d --build + 健康检查 + 打印 .env
+python deploy.py --no-build             # 只上传并 force-recreate 容器（仅改 .env 等，不改代码时用）
 ```
 
-- 访问：`http://服务器IP:${QA_WEB_PORT:-8690}`（容器内 8000，健康检查 `/healthz`）。
-- 数据卷：`./data:/app/data`（数据库、备份、电话模块 profile/缓存/日志）；删容器不丢数据。
-- 镜像：`python:3.11-slim-bookworm` + `chromium`、`fonts-noto-cjk`、opencv/onnxruntime 所需系统库；pip 依赖见 `requirements.txt`。
-- 可选环境变量：`QA_DATA_DIR`、`QA_ADMIN_USER/QA_ADMIN_PASSWORD`、`QA_CLIENT_USER/QA_CLIENT_PASSWORD`、`QA_OCR_URL/QA_OCR_MODE/QA_OCR_TOKEN`、`QA_PHONE_DATA_DIR`、`QA_PHONE_HEADLESS`、`QA_PHONE_BROWSER`。
-- 容器内首次使用电话查询：进入「系统设置 → 电话模块 / 扫码登录」分别对企查查、天眼查点击扫码登录，用手机 App 扫码。
-- 端口冲突提示：8686 已被「河南安许工具」占用，这里默认映射 8690，可在 `.env` 中改 `QA_WEB_PORT`。
+`deploy.py` 做的事：排除 `data/ .git __pycache__ .env` 打包 → paramiko 上传到 `/docker/qiaoan-manager` 解压覆盖 → 没有 `.env` 时自动生成随机强密码 → 服务器没有 `python:3.11-slim-bookworm` 时先用镜像源拉取再 tag → `docker compose up -d --build` → 输出容器状态/日志/健康检查/`.env`。
 
-> 待用户验收后：推送 GitHub、在云主机/服务器构建镜像并部署（当前阶段仅本机源码与测试，未推送、未部署）。
+### 服务器手动更新
+
+```bash
+cd /docker/qiaoan-manager
+docker compose up -d --build
+docker logs -f --tail 50 qiaoan-manager
+curl -sS http://127.0.0.1:8692/healthz
+```
+
+- 数据卷：`./data:/app/data`（数据库、备份、电话模块 profile/缓存/日志）；删容器不丢数据；重建镜像前建议在页面「资料备份」下载一份 zip。
+- 首次部署是空库：从本机测试版「资料备份 → 立即备份并下载」得到 zip，再到服务器版「资料备份 → 导入并恢复」即可迁移数据（本机账号/密码也会一并带过去）。
+- 可选环境变量：`QA_DATA_DIR`、`QA_ADMIN_USER/QA_ADMIN_PASSWORD`、`QA_CLIENT_USER/QA_CLIENT_PASSWORD`、`QA_OCR_URL/QA_OCR_MODE/QA_OCR_TOKEN`、`QA_PHONE_DATA_DIR`、`QA_PHONE_HEADLESS`、`QA_PHONE_BROWSER`。
+- 容器内首次使用电话查询：进入「系统设置 → 电话模块 / 扫码登录」分别对企查查、天眼查点击扫码登录，用手机 App 扫码（登录态保存在 `data/credit_phone` 卷里）。
+- 端口说明：8686=河南安许工具、8690=河南证照地址获取、8691=侨安服务工具合集、**8692=本系统**，互不影响。
 
 ## 五、已知边界
 
