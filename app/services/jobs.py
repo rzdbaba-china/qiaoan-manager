@@ -14,6 +14,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from .. import config, db, fields
+from .job_cancel import JobCancelled
 
 _THREADS: dict[int, threading.Thread] = {}
 _KIND_LOCKS: dict[str, threading.Lock] = {}
@@ -97,6 +98,14 @@ def _flags(job_id: int) -> tuple[bool, bool]:
     if not row:
         return False, True
     return bool(row["pause_requested"]), bool(row["cancel_requested"])
+
+
+def _cancel_check(job_id: int):
+    """传给抓取器/查询模块的取消检查回调：已请求取消则抛出 JobCancelled。"""
+    def check():
+        if _flags(job_id)[1]:
+            raise JobCancelled()
+    return check
 
 
 def _wait_if_paused(job_id: int) -> bool:
@@ -185,7 +194,18 @@ def resume_job(job_id: int) -> None:
 
 
 def cancel_job(job_id: int) -> None:
+    j = get_job(job_id, with_items=False, with_logs=False)
+    if not j:
+        return
+    if j["status"] in ("done", "failed", "cancelled"):
+        return
     _set_job(job_id, cancel_requested=1, pause_requested=0)
+    t = _THREADS.get(job_id)
+    if not (t and t.is_alive()):
+        # 尚未真正启动的排队任务直接结束；运行中的线程会尽快响应取消标志
+        _finish_cancelled(job_id)
+    else:
+        _set_job(job_id, message="正在取消…")
 
 
 def _run_job(job_id: int) -> None:
@@ -198,7 +218,11 @@ def _run_job(job_id: int) -> None:
         _set_job(job_id, status="failed", message="同类型任务正在运行，请稍后再试", finished_at=config.now_str())
         return
     try:
-        _set_job(job_id, status="running", started_at=job.get("started_at") or config.now_str(), pause_requested=0, cancel_requested=0)
+        # 注意：不能在这里清空 cancel_requested，否则排队阶段点「取消」会被抹掉
+        _set_job(job_id, status="running", started_at=job.get("started_at") or config.now_str(), pause_requested=0)
+        if _flags(job_id)[1]:
+            _finish_cancelled(job_id)
+            return
         if kind == "refresh":
             _run_refresh(job_id, job["params"])
         elif kind == "detail":
@@ -211,6 +235,8 @@ def _run_job(job_id: int) -> None:
             _run_check_login(job_id, job["params"])
         else:
             _set_job(job_id, status="failed", message="未知任务类型", finished_at=config.now_str())
+    except JobCancelled:
+        _finish_cancelled(job_id)
     except Exception as exc:  # noqa: BLE001
         import traceback
         job_log(job_id, "任务异常：" + traceback.format_exc()[-800:])
@@ -223,7 +249,8 @@ def _run_job(job_id: int) -> None:
 
 
 def _finish_cancelled(job_id: int) -> None:
-    _set_job(job_id, status="cancelled", message="已手动取消", finished_at=config.now_str(), pause_requested=0)
+    _set_job(job_id, status="cancelled", message="已手动取消", finished_at=config.now_str(),
+             pause_requested=0, current="")
     job_log(job_id, "任务已取消")
 
 
@@ -280,7 +307,8 @@ def _run_refresh(job_id: int, params: dict) -> None:
         fail0 = conn.execute("SELECT COUNT(*) c FROM job_items WHERE job_id=? AND status='fail'", (job_id,)).fetchone()["c"]
     _set_job(job_id, total=total, done=done0, ok_count=ok0, fail_count=fail0)
 
-    fetcher = make_fetcher({"schedule": sched, "ocr": settings.get("ocr")}, log_fn=lambda m: job_log(job_id, m))
+    fetcher = make_fetcher({"schedule": sched, "ocr": settings.get("ocr")}, log_fn=lambda m: job_log(job_id, m),
+                           should_cancel=_cancel_check(job_id))
     fetcher.warm()
     job_log(job_id, "开始批量查询：%d 家；每家公司最小间隔 %.1f 秒（抖动 0~%.1f 秒），超时 %.0f 秒" % (
         len(pending), fetcher.interval, fetcher.jitter, fetcher.timeout))
@@ -450,9 +478,9 @@ def _run_detail(job_id: int, params: dict) -> None:
         comp = companies.get_company(cid)
         label = (comp or {}).get("name") or (comp or {}).get("credit_code") or ref
         _set_job(job_id, current="%s %s" % ((comp or {}).get("credit_code") or "", label),
-                 message="正在获取详尽信息：%s（约 15~25 秒）" % label)
+                 message="正在获取详尽信息：%s" % label)
         job_log(job_id, "开始获取详尽信息：%s %s" % ((comp or {}).get("credit_code") or "", label))
-        res = detail.fetch_detail(cid, log_fn=lambda m: job_log(job_id, m))
+        res = detail.fetch_detail(cid, log_fn=lambda m: job_log(job_id, m), should_cancel=_cancel_check(job_id))
         done += 1
         if res.get("ok"):
             ok_n += 1
@@ -497,7 +525,7 @@ def _run_phone(job_id: int, params: dict) -> None:
             code = ref[5:]
             _set_job(job_id, current=code, message="正在查询电话：%s（两站有节流，可能较慢）" % code)
             job_log(job_id, "开始查询电话：%s" % code)
-            res = phone.lookup(code, sources=sources, refresh=refresh)
+            res = phone.lookup(code, sources=sources, refresh=refresh, should_cancel=_cancel_check(job_id))
             done += 1
             if res.get("ok"):
                 ok_n += 1
@@ -519,7 +547,7 @@ def _run_phone(job_id: int, params: dict) -> None:
         label = comp.get("name") or comp["credit_code"]
         _set_job(job_id, current="%s %s" % (comp["credit_code"], label), message="正在查询电话：%s（两站有节流，可能较慢）" % label)
         job_log(job_id, "开始查询电话：%s %s" % (comp["credit_code"], label))
-        res = phone.lookup(comp["credit_code"], sources=sources, refresh=refresh)
+        res = phone.lookup(comp["credit_code"], sources=sources, refresh=refresh, should_cancel=_cancel_check(job_id))
         dereg = bool(res.get("deregistered")) or ("注销" in str(res.get("reg_status") or ""))
         if dereg:
             # 查询电话发现公司工商已注销：拉入异常公司并标注原因
@@ -565,7 +593,11 @@ def _run_anomaly(job_id: int, params: dict) -> None:
         _set_job(job_id, message="正在按公司名「%s」快速核对异常名单…" % corpname)
         job_log(job_id, "按公司名快速查询异常名单：%s" % corpname)
         try:
-            res = anomaly.quick_search_by_company(corpname, settings, log_fn=lambda m: job_log(job_id, m))
+            res = anomaly.quick_search_by_company(corpname, settings, log_fn=lambda m: job_log(job_id, m),
+                                                  should_stop=lambda: _flags(job_id)[1])
+            if res.get("cancelled"):
+                _finish_cancelled(job_id)
+                return
             _set_job(job_id, status="done", message=res.get("message") or "完成",
                      result_json=json.dumps(res, ensure_ascii=False), finished_at=config.now_str())
             if res.get("fetched"):
@@ -583,8 +615,10 @@ def _run_anomaly(job_id: int, params: dict) -> None:
         resume=bool(params.get("resume", True)),
     )
     if res.get("cancelled"):
-        _set_job(job_id, status="cancelled", message=res.get("message") or "已停止（进度已保存，可继续）",
-                 finished_at=config.now_str(), result_json=json.dumps(res, ensure_ascii=False))
+        _set_job(job_id, status="cancelled", message=res.get("message") or "已手动取消（进度已保存，可继续）",
+                 finished_at=config.now_str(), pause_requested=0, current="",
+                 result_json=json.dumps(res, ensure_ascii=False))
+        job_log(job_id, "任务已取消")
         return
     if res.get("error"):
         _set_job(job_id, status="failed", message="同步中断：%s（进度已保存，可继续）" % res.get("error"),
@@ -600,7 +634,8 @@ def _run_anomaly(job_id: int, params: dict) -> None:
 def _run_check_login(job_id: int, params: dict) -> None:
     from . import phone
     settings = db.get_settings()
-    res = phone.check_login(params.get("sources") or None, settings=settings)
+    res = phone.check_login(params.get("sources") or None, settings=settings,
+                            should_cancel=_cancel_check(job_id))
     lines = []
     for s, v in (res or {}).items():
         if isinstance(v, dict):

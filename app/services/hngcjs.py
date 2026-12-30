@@ -160,8 +160,10 @@ class HnFetcher:
     """按信用代码抓取摘要信息。单个实例内部串行，可复用。"""
 
     def __init__(self, params: Optional[dict] = None, ocr: Optional[OcrClient] = None,
-                 log_fn: Optional[Callable[[str], None]] = None):
+                 log_fn: Optional[Callable[[str], None]] = None,
+                 should_cancel: Optional[Callable[[], None]] = None):
         p = params or {}
+        self.should_cancel = should_cancel
         self.interval = float(p.get("interval_seconds", 4.5))       # 每家公司最小间隔（秒）
         self.jitter = float(p.get("jitter_seconds", 1.5))
         self.timeout = float(p.get("timeout", 30))
@@ -202,13 +204,29 @@ class HnFetcher:
             except Exception:
                 pass
 
+    def _check_cancel(self) -> None:
+        if self.should_cancel:
+            self.should_cancel()
+
+    def _sleep(self, seconds: float) -> None:
+        """可被取消打断的等待。"""
+        end = time.monotonic() + max(0.0, float(seconds))
+        while True:
+            self._check_cancel()
+            remain = end - time.monotonic()
+            if remain <= 0:
+                return
+            time.sleep(min(0.2, remain))
+
     def _gap(self, gap: Optional[float] = None) -> None:
+        self._check_cancel()
         wait = (self._req_gap if gap is None else gap) - (time.monotonic() - self._last_req)
         if wait > 0:
-            time.sleep(wait)
+            self._sleep(wait)
         self._last_req = time.monotonic()
 
     def warm(self) -> None:
+        self._check_cancel()
         try:
             self.s.get(config.HN_BASE + "/", timeout=self.timeout)
             self.warmed = True
@@ -232,7 +250,7 @@ class HnFetcher:
         target = self.interval + random.uniform(0, max(0.0, self.jitter))
         remain = target - (time.monotonic() - started_at)
         if remain > 0:
-            time.sleep(remain)
+            self._sleep(remain)
             return remain
         return 0.0
 
@@ -262,16 +280,16 @@ class HnFetcher:
                 )
                 if cap.status_code == 429:
                     last = "验证码接口被限流"
-                    time.sleep(min(self.backoff_max, self.backoff_base * attempt))
+                    self._sleep(min(self.backoff_max, self.backoff_base * attempt))
                     continue
                 if cap.status_code != 200 or not cap.content:
                     last = "验证码图片 HTTP %s" % cap.status_code
-                    time.sleep(self.captcha_interval)
+                    self._sleep(self.captcha_interval)
                     continue
                 code = self.ocr.recognize(cap.content)
                 if len(code) < 4:
                     last = "验证码识别结果无效: %r" % code
-                    time.sleep(self.captcha_interval)
+                    self._sleep(self.captcha_interval)
                     continue
                 self._gap(0.5)
                 t = self.s.get(
@@ -287,7 +305,7 @@ class HnFetcher:
                 last = "验证码校验未通过: %s" % t.text[:80]
             except Exception as exc:  # noqa: BLE001
                 last = "验证码异常: %s" % str(exc)[:80]
-            time.sleep(self.captcha_interval)
+            self._sleep(self.captcha_interval)
         self.token_ready = False
         raise CaptchaFailed("验证码自动识别失败（%d 次）：%s" % (self.captcha_retries, last))
 
@@ -319,7 +337,7 @@ class HnFetcher:
             except Exception as exc:  # noqa: BLE001
                 last = str(exc)[:100]
                 if i < self.max_retries:
-                    time.sleep(self.retry_backoff * (i + 1))
+                    self._sleep(self.retry_backoff * (i + 1))
         raise HnError("安许查询失败：%s" % last)
 
     def get_detail(self, code: str) -> dict:
@@ -334,7 +352,7 @@ class HnFetcher:
             except Exception as exc:  # noqa: BLE001
                 log.debug("详情页异常: %s", exc)
                 if i < self.max_retries:
-                    time.sleep(self.retry_backoff * (i + 1))
+                    self._sleep(self.retry_backoff * (i + 1))
         return {}
 
     @staticmethod
@@ -404,7 +422,7 @@ class HnFetcher:
                 last = str(exc)[:100]
                 if net_retries > self.max_retries:
                     raise HnError("资质接口网络失败：%s" % last)
-                time.sleep(self.retry_backoff * net_retries)
+                self._sleep(self.retry_backoff * net_retries)
                 continue
             body = r.text or ""
             compact = body.replace(" ", "")
@@ -424,14 +442,14 @@ class HnFetcher:
                     raise RateLimited("平台限流(429)，已重试 %d 次仍失败" % self.max_429)
                 wait = min(self.backoff_max, self.backoff_base * (2 ** (rate_hits - 1)))
                 self.log("触发平台限流(429)，等待 %.0f 秒后重试（%d/%d）" % (wait, rate_hits, self.max_429))
-                time.sleep(wait)
+                self._sleep(wait)
                 continue
             if r.status_code != 200:
                 net_retries += 1
                 last = "HTTP %s" % r.status_code
                 if net_retries > self.max_retries:
                     raise HnError("资质接口异常：%s" % last)
-                time.sleep(self.retry_backoff * net_retries)
+                self._sleep(self.retry_backoff * net_retries)
                 continue
             try:
                 j = r.json()
@@ -446,6 +464,7 @@ class HnFetcher:
         """抓取一家公司并返回清洗后的记录（不抛异常，错误放在 status/error）。"""
         code = (code or "").strip().upper()
         started = time.monotonic()
+        self._check_cancel()
         rec: dict[str, Any] = {"code": code, "status": "ok", "error": ""}
         try:
             if not self.warmed:
@@ -508,7 +527,7 @@ class HnFetcher:
                 "safety_cert_no": lic,
                 "safety_issue_date": issue,
                 "safety_valid_until": valid,
-                "safety_status": detail.get("safety_status") or "",
+                "safety_status": detail.get("safety_status") or ("无" if not (lic or "").strip() else ""),
                 "qual_cert_nos": "、".join(certids),
                 "qual_issue_dates": "、".join(sorted(orgs)),
                 "qual_valid_until": "、".join(sorted(ends)),
@@ -547,5 +566,7 @@ def make_ocr(settings: dict) -> OcrClient:
     )
 
 
-def make_fetcher(settings: dict, log_fn: Optional[Callable[[str], None]] = None) -> HnFetcher:
-    return HnFetcher((settings or {}).get("schedule") or {}, ocr=make_ocr(settings), log_fn=log_fn)
+def make_fetcher(settings: dict, log_fn: Optional[Callable[[str], None]] = None,
+                 should_cancel: Optional[Callable[[], None]] = None) -> HnFetcher:
+    return HnFetcher((settings or {}).get("schedule") or {}, ocr=make_ocr(settings), log_fn=log_fn,
+                     should_cancel=should_cancel)

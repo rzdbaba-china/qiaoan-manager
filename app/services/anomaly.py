@@ -434,7 +434,7 @@ def _save_progress(next_page: int, total_pages: int, fetched: int, run_started: 
     })
 
 
-def quick_search_by_company(corpname: str, settings: dict, log_fn=None) -> dict:
+def quick_search_by_company(corpname: str, settings: dict, log_fn=None, should_stop=None) -> dict:
     """按注册单位名称过滤查询（用于单公司快速核对，不必等全量拉完）。"""
     cfg = dict((settings or {}).get("anomaly") or {})
     fetcher = AnomalyFetcher(cfg, ocr=make_ocr(settings), log_fn=log_fn)
@@ -444,8 +444,24 @@ def quick_search_by_company(corpname: str, settings: dict, log_fn=None) -> dict:
     page = 1
     total_pages = 1
     seen_at = config.now_str()
+
+    def _stopped() -> bool:
+        return bool(should_stop and should_stop())
+
+    def _sleep(sec: float) -> bool:
+        end = time.monotonic() + max(0.0, sec)
+        while time.monotonic() < end:
+            if _stopped():
+                return False
+            time.sleep(min(0.2, max(0.0, end - time.monotonic())))
+        return not _stopped()
+
     while page <= total_pages and page <= 60:
+        if _stopped():
+            return {"ok": True, "cancelled": True, "message": "已手动取消"}
         for attempt in range(6):
+            if _stopped():
+                return {"ok": True, "cancelled": True, "message": "已手动取消"}
             try:
                 rows, total = fetcher.fetch_page(page, extra=extra)
                 break
@@ -453,7 +469,8 @@ def quick_search_by_company(corpname: str, settings: dict, log_fn=None) -> dict:
                 fetcher.token_ready = False
                 fetcher.solve_captcha()
             except Blocked429:
-                time.sleep(30)
+                if not _sleep(30):
+                    return {"ok": True, "cancelled": True, "message": "已手动取消"}
         else:
             raise AnomalyError("按公司名查询失败（重试过多）")
         total_pages = max(1, (total + 10 - 1) // 10)
@@ -466,7 +483,8 @@ def quick_search_by_company(corpname: str, settings: dict, log_fn=None) -> dict:
                 hits = rebuild_hits(conn, notify_new=True)
         page += 1
         if page <= total_pages:
-            time.sleep(float(cfg.get("page_interval", 2.5)))
+            if not _sleep(float(cfg.get("page_interval", 2.5))):
+                return {"ok": True, "cancelled": True, "message": "已手动取消"}
     return {"ok": True, "fetched": fetched, "pages": min(page - 1, total_pages),
             "message": "按公司名「%s」查询完成，匹配 %d 条" % (corpname, fetched)}
 

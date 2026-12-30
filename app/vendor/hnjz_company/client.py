@@ -357,13 +357,30 @@ class HnClient:
         self._token_ready = False
         self._lock = threading.RLock()
         self._last_ts = 0.0
+        self.should_cancel = None  # 可选取消回调：由调用方注入，内部长等待/请求前调用
 
     # ---------- 底层：节流 / 验证码 / 请求 ----------
+    def _check_cancel(self) -> None:
+        fn = getattr(self, "should_cancel", None)
+        if callable(fn):
+            fn()
+
+    def _sleep(self, seconds: float) -> None:
+        """可被取消回调打断的等待（回调可抛 BaseException 中断整个抓取）。"""
+        end = time.monotonic() + max(0.0, float(seconds))
+        while True:
+            self._check_cancel()
+            remain = end - time.monotonic()
+            if remain <= 0:
+                return
+            time.sleep(min(0.2, remain))
+
     def _throttle(self) -> None:
+        self._check_cancel()
         now = time.monotonic()
         wait = self.interval - (now - self._last_ts)
         if wait > 0:
-            time.sleep(wait)
+            self._sleep(wait)
         self._last_ts = time.monotonic()
 
     def _recognize(self, img: bytes) -> str:
@@ -382,6 +399,7 @@ class HnClient:
         """重新走一遍验证码流程，拿到可用的会话令牌。"""
         last_err = ""
         for attempt in range(1, self.ocr_retries + 1):
+            self._check_cancel()
             self._throttle()
             try:
                 self.session.get(
@@ -391,7 +409,7 @@ class HnClient:
                 )
             except requests.RequestException as exc:
                 last_err = f"打开验证码页失败: {exc}"
-                time.sleep(1.5)
+                self._sleep(1.5)
                 continue
 
             self._throttle()
@@ -408,7 +426,7 @@ class HnClient:
 
             if cap.status_code == 429:
                 last_err = "验证码接口被限流"
-                time.sleep(2 * attempt)
+                self._sleep(2 * attempt)
                 continue
             if cap.status_code != 200 or not cap.content:
                 last_err = f"验证码图片 HTTP {cap.status_code}"
@@ -454,6 +472,7 @@ class HnClient:
             self._refresh_token()
 
         while True:
+            self._check_cancel()
             self._throttle()
             headers = {
                 "X-Requested-With": "XMLHttpRequest",
@@ -469,7 +488,7 @@ class HnClient:
                 net_retries += 1
                 if net_retries > 3:
                     raise HnError(f"接口请求失败: {exc}") from exc
-                time.sleep(2 * net_retries)
+                self._sleep(2 * net_retries)
                 continue
 
             try:
@@ -495,14 +514,14 @@ class HnClient:
                     raise RateLimitError(f"站点限流(429)，已重试 {self.max_429} 次: {msg}")
                 wait = min(4 * (2 ** (rate_hits - 1)), 30)
                 log.warning("触发站点限流，等待 %ss 后重试 (%s/%s)", wait, rate_hits, self.max_429)
-                time.sleep(wait)
+                self._sleep(wait)
                 continue
 
             if resp.status_code >= 500:
                 net_retries += 1
                 if net_retries > 3:
                     raise HnError(f"接口服务端错误 HTTP {resp.status_code}")
-                time.sleep(2 * net_retries)
+                self._sleep(2 * net_retries)
                 continue
 
             if resp.status_code != 200 or payload is None:
@@ -513,6 +532,7 @@ class HnClient:
     def _get_html(self, path: str, params: dict | None = None, retries: int = 3) -> str:
         last_err = ""
         for i in range(retries + 1):
+            self._check_cancel()
             self._throttle()
             try:
                 r = self.session.get(BASE_URL + path, params=params, timeout=self.timeout)
@@ -522,7 +542,7 @@ class HnClient:
             except requests.RequestException as exc:
                 last_err = str(exc)
             if i < retries:
-                time.sleep(1.5 * (i + 1))
+                self._sleep(1.5 * (i + 1))
         raise HnError(f"页面获取失败 {path}: {last_err}")
 
     def _fetch_list(
@@ -602,6 +622,7 @@ class HnClient:
         corpcode = (corpcode or "").strip()
         if not corpcode:
             raise HnError("corpcode 不能为空")
+        self._check_cancel()
 
         with self._lock:
             # 1) 详情页 + 基本信息

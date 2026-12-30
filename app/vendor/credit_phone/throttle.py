@@ -109,13 +109,15 @@ class Throttle:
         }
 
     # ---------------- 对外 ----------------
-    def acquire(self, source: str, max_wait: Optional[float] = None) -> Tuple[float, float]:
+    def acquire(self, source: str, max_wait: Optional[float] = None, should_cancel=None) -> Tuple[float, float]:
         """占一个请求名额并返回 (需要等待的秒数, 其中长休息秒数)。
 
         会真正 sleep 到允许发请求的时刻（在锁外 sleep，不阻塞其它进程）。
         max_wait: 若冷却剩余时间超过该值则立刻抛 CooldownActive（引擎用）。
         """
         with self._excl():
+            if callable(should_cancel):
+                should_cancel()
             data = self._load_all()
             st = self._src_state(data, source)
             lim = self._limits(source)
@@ -161,7 +163,17 @@ class Throttle:
 
         wait = max(0.0, start - time.time())
         if wait > 0:
-            time.sleep(wait)
+            if callable(should_cancel):
+                # 长休息/冷却等待可被取消立即打断
+                end = time.monotonic() + wait
+                while True:
+                    should_cancel()
+                    remain = end - time.monotonic()
+                    if remain <= 0:
+                        break
+                    time.sleep(min(0.2, remain))
+            else:
+                time.sleep(wait)
         return wait, extra
 
     def note_block(self, source: str, backoff_seconds: float) -> float:

@@ -27,8 +27,9 @@ DEFAULTS: Dict[str, Any] = {
     },
     "cache": {
         "enabled": True,
+        "empty_enabled": True,     # 是否缓存「未查到电话/查无此企业」的空结果；关闭后不读写空缓存
         "ttl_success_days": 30,   # 查到电话/企业信息的缓存天数
-        "ttl_empty_days": 3,      # 查无此企业/无电话的缓存天数
+        "ttl_empty_days": 3,      # 查无此企业/无电话的缓存天数（<=0 也视为关闭空结果缓存）
     },
     "browser": {
         # 真实浏览器路径；留空则自动探测（Windows 找 Edge/Chrome，Linux/Docker 找 chromium/chrome）

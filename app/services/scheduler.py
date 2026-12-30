@@ -118,6 +118,27 @@ def tick(now: Optional[datetime] = None) -> None:
                 res = jobs.create_job("anomaly", "定时同步异常人员名单", {"resume": True}, None, created_by="system")
                 _record("anomaly", "started", "任务 #%s" % res["id"])
 
+        # 2.5) 详尽信息缓存定期清理
+        cc = settings.get("cache") or {}
+        if cc.get("auto_clean", True):
+            last_c = db.kv_get("sched_last_cache_clean", "") or ""
+            ccfg = {"mode": "daily", "daily_time": (cc.get("daily_time") or "03:30").strip()}
+            if _is_due(ccfg, last_c, now):
+                db.kv_set("sched_last_cache_clean", now.strftime("%Y-%m-%d %H:%M:%S"))
+                from . import cache_cleanup
+                res = cache_cleanup.cleanup(
+                    keep_days=int(cc.get("keep_days") or 30),
+                    clean_detail=bool(cc.get("clean_detail", True)),
+                    clean_platform=bool(cc.get("clean_platform", True)),
+                    now=now,
+                )
+                db.update_section("cache", {
+                    "last_clean_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "last_clean_summary": (res.get("summary") or res.get("message") or "")[:500],
+                })
+                _record("cache_cleanup", "ok" if res.get("ok") else "error",
+                        res.get("summary") or res.get("message") or "")
+
         # 3) 备份到期提醒
         bc = settings.get("backup") or {}
         days = int(bc.get("remind_days") or 0)

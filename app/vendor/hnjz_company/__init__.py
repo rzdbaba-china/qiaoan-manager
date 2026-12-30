@@ -84,6 +84,7 @@ def get_company(
     cache: bool = True,
     cache_path: str | None = None,
     cache_ttl_hours: float | None = None,
+    should_cancel=None,
 ) -> dict:
     """按统一社会信用代码查询一家企业的全部公示信息。
 
@@ -112,7 +113,14 @@ def get_company(
             cached["_cached"] = True
             return cached
     with _lock:
-        data = _get_client().get_company(corpcode, corpname, raw=raw)
+        client = _get_client()
+        old_cancel = getattr(client, "should_cancel", None)
+        if should_cancel is not None:
+            client.should_cancel = should_cancel
+        try:
+            data = client.get_company(corpcode, corpname, raw=raw)
+        finally:
+            client.should_cancel = old_cancel
     if store is not None:
         try:
             store.set(key, data)

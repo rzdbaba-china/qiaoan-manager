@@ -39,6 +39,7 @@ def build_module_config(settings: dict) -> dict:
         },
         "cache": {
             "enabled": True,
+            "empty_enabled": bool(pc.get("cache_empty_enabled", True)),
             "ttl_success_days": float(pc.get("cache_ttl_success_days", 30)),
             "ttl_empty_days": float(pc.get("cache_ttl_empty_days", 3)),
         },
@@ -118,11 +119,12 @@ def get_module(settings: Optional[dict] = None):
 
 
 def lookup(credit_code: str, sources: Optional[list[str]] = None, refresh: bool = False,
-           settings: Optional[dict] = None) -> dict:
+           settings: Optional[dict] = None, should_cancel=None) -> dict:
     """查询单个代码的电话，返回统一 dict。"""
     mod = get_module(settings)
     try:
-        r = mod.lookup(credit_code, sources=tuple(sources) if sources else None, use_cache=True, refresh=refresh)
+        r = mod.lookup(credit_code, sources=tuple(sources) if sources else None, use_cache=True,
+                       refresh=refresh, should_cancel=should_cancel)
     except Exception as exc:  # noqa: BLE001
         if type(exc).__name__ == "InvalidCreditCode":
             return {"ok": False, "error": "统一社会信用代码无效：%s" % exc, "phones": [], "phone": "",
@@ -208,10 +210,11 @@ def auth_status(settings: Optional[dict] = None) -> dict:
     return out
 
 
-def check_login(sources: Optional[list[str]] = None, settings: Optional[dict] = None) -> dict:
+def check_login(sources: Optional[list[str]] = None, settings: Optional[dict] = None,
+                should_cancel=None) -> dict:
     mod = get_module(settings)
     try:
-        return mod.check_login(tuple(sources) if sources else None)
+        return mod.check_login(tuple(sources) if sources else None, should_cancel=should_cancel)
     except Exception as exc:  # noqa: BLE001
         return {"error": "%s: %s" % (type(exc).__name__, str(exc)[:150])}
 

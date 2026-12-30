@@ -324,6 +324,10 @@
     {% endif %}
   </section>
 
+  <div class="card" style="padding:10px 14px;margin:0 0 14px;font-size:12px;line-height:1.6;color:#667085;background:#f8fafc;border-color:#e4e7ec">
+    说明：人员身份证号均按四库平台返回原样展示；若平台只返回带 <b>*</b> 的脱敏号码，本页无法还原完整号码，请以住建主管部门原始证照数据为准。
+  </div>
+
   <!-- ===== 三类人员 ===== -->
   <section id="persons">
     <div class="sec-head">
@@ -382,7 +386,7 @@
         <table class="tbl-p">
           <thead>
             <tr>
-              <th class="num">序号</th><th>姓名</th><th>性别</th><th>注册类型及等级</th>
+              <th class="num">序号</th><th>姓名</th><th>身份证号</th><th>性别</th><th>注册类型及等级</th>
               <th>注册专业</th><th>执业印章号 / 注册号</th><th>注册单位</th><th>有效期至</th>
             </tr>
           </thead>
@@ -391,6 +395,7 @@
             <tr>
               <td class="num">{{ loop.index }}</td>
               <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td class="mono">{{ p.get('id_card') or p.get('extra', {}).get('身份证号') or '—' }}</td>
               <td>{{ p.get('gender') or '—' }}</td>
               <td>{{ p.get('cert_category') or '—' }}</td>
               <td>{{ p.get('post') or '—' }}</td>
@@ -420,7 +425,7 @@
         <table class="tbl-p">
           <thead>
             <tr>
-              <th class="num">序号</th><th>姓名</th><th>性别</th><th>岗位类别（工种）</th>
+              <th class="num">序号</th><th>姓名</th><th>身份证号</th><th>性别</th><th>岗位类别（工种）</th>
               <th>证书编号</th><th>发证日期</th><th>有效期至</th><th>发证单位</th>
             </tr>
           </thead>
@@ -429,6 +434,7 @@
             <tr>
               <td class="num">{{ loop.index }}</td>
               <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td class="mono">{{ p.get('id_card') or p.get('extra', {}).get('身份证号') or '—' }}</td>
               <td>{{ p.get('gender') or '—' }}</td>
               <td>{{ p.get('cert_category') or '—' }}</td>
               <td class="mono">{{ p.get('cert_no') or '—' }}</td>
@@ -458,7 +464,7 @@
         <table class="tbl-p">
           <thead>
             <tr>
-              <th class="num">序号</th><th>姓名</th><th>性别</th><th>工种</th>
+              <th class="num">序号</th><th>姓名</th><th>身份证号</th><th>性别</th><th>工种</th>
               <th>证书编号</th><th>发证日期</th><th>单位</th>
             </tr>
           </thead>
@@ -467,6 +473,7 @@
             <tr>
               <td class="num">{{ loop.index }}</td>
               <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td class="mono">{{ p.get('id_card') or p.get('extra', {}).get('身份证号') or '—' }}</td>
               <td>{{ p.get('gender') or '—' }}</td>
               <td>{{ p.get('cert_category') or '—' }}</td>
               <td class="mono">{{ p.get('cert_no') or '—' }}</td>
@@ -495,7 +502,7 @@
         <table class="tbl-p">
           <thead>
             <tr>
-              <th class="num">序号</th><th>姓名</th><th>性别</th><th>职称类别</th>
+              <th class="num">序号</th><th>姓名</th><th>身份证号</th><th>性别</th><th>职称类别</th>
               <th>职称</th><th>证书编号</th><th>发证日期</th><th>发证单位</th>
             </tr>
           </thead>
@@ -504,6 +511,7 @@
             <tr>
               <td class="num">{{ loop.index }}</td>
               <td class="pname">{{ p.get('name') or '—' }}</td>
+              <td class="mono">{{ p.get('id_card') or p.get('extra', {}).get('身份证号') or '—' }}</td>
               <td>{{ p.get('gender') or '—' }}</td>
               <td>{{ p.get('cert_category') or '—' }}</td>
               <td>{{ p.get('title') or '—' }}</td>

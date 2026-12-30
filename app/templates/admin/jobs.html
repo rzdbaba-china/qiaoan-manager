@@ -46,7 +46,7 @@
     </div>
     <div class="toolbar mt12">
       <button class="btn primary" id="j-create">创建查询任务</button>
-      <span class="small muted">提示：平台对高频请求会限流（429）并需要频繁过验证码（3303），间隔建议不要低于 3 秒；可更长用于夜间大批量。</span>
+      <span class="small muted">提示：查询过于频繁可能被平台限制，间隔建议不要低于 3 秒；夜间大批量可适当拉长。</span>
     </div>
   </div>
   {% endif %}
@@ -180,25 +180,71 @@
   }
 
   // ---------- 任务详情 ----------
+  // 轮询刷新时不再整体替换 m.body.innerHTML（那会重置弹窗滚动、明细拖动栏滚动和日志滚动）。
+  // 首次打开时建一次骨架，后续只更新真正变化的区域；明细保持原滚动位置，日志在用户位于底部时跟随最新进展。
   function renderJobModal(m, job) {
+    if (!m._jobBuilt) {
+      m.body.innerHTML =
+        '<div id="jm-progress"></div>' +
+        '<div class="small muted mt8" id="jm-meta"></div>' +
+        '<div class="small muted mt8" id="jm-params"></div>' +
+        '<div id="jm-items"></div>' +
+        '<div class="subhead">运行日志</div><pre class="logbox" id="jm-log"></pre>';
+      m._jobBuilt = true;
+      m._progCache = null;
+      m._metaCache = null;
+      m._paramsCache = null;
+      m._itemsCache = null;
+      m._logCache = null;
+    }
+
+    var progEl = m.body.querySelector('#jm-progress');
+    var progHtml = QA.progressHtml(job);
+    if (m._progCache !== progHtml) { progEl.innerHTML = progHtml; m._progCache = progHtml; }
+
+    var metaEl = m.body.querySelector('#jm-meta');
+    var meta = '创建：' + QA.fmtTime(job.created_at) + '　开始：' + (QA.fmtTime(job.started_at) || '—') +
+      '　结束：' + (QA.fmtTime(job.finished_at) || '—') + '　创建人：' + (job.created_by || '系统');
+    if (m._metaCache !== meta) { metaEl.textContent = meta; m._metaCache = meta; }
+
     var params = JSON.stringify(job.params || {}, null, 1);
-    var html = QA.progressHtml(job);
-    html += '<div class="small muted mt8">创建：' + QA.esc(QA.fmtTime(job.created_at)) + '　开始：' + QA.esc(QA.fmtTime(job.started_at) || '—') + '　结束：' + QA.esc(QA.fmtTime(job.finished_at) || '—') + '　创建人：' + QA.esc(job.created_by || '系统') + '</div>';
-    html += '<div class="small muted mt8">参数：<code style="white-space:pre-wrap">' + QA.esc(params) + '</code></div>';
+    var paramsEl = m.body.querySelector('#jm-params');
+    if (m._paramsCache !== params) {
+      paramsEl.innerHTML = '参数：<code style="white-space:pre-wrap">' + QA.esc(params) + '</code>';
+      m._paramsCache = params;
+    }
+
     var items = job.items || [];
+    var itemsHtml = '';
     if (items.length) {
-      html += '<div class="subhead">明细（' + items.length + ' 项，最多显示 1000 项）</div><div class="table-wrap" style="max-height:240px"><table class="data"><thead><tr><th>对象</th><th>状态</th><th>结果说明</th><th>更新时间</th></tr></thead><tbody>';
+      itemsHtml = '<div class="subhead">明细（' + items.length + ' 项，最多显示 1000 项）</div><div class="table-wrap" style="max-height:240px"><table class="data"><thead><tr><th>对象</th><th>状态</th><th>结果说明</th><th>更新时间</th></tr></thead><tbody>';
       items.forEach(function (it) {
         var st = { done: ['完成', 'green'], error: ['失败', 'red'], skipped: ['跳过', 'gray'], running: ['处理中', 'blue'], pending: ['待处理', 'gray'] }[it.status] || [it.status, 'gray'];
-        html += '<tr><td>' + QA.esc(it.label || it.ref) + '</td><td><span class="pill ' + st[1] + '">' + QA.esc(st[0]) + '</span></td><td class="wrap">' + QA.esc(it.message || '') + '</td><td class="small">' + QA.esc((it.updated_at || '').slice(11, 19)) + '</td></tr>';
+        itemsHtml += '<tr><td>' + QA.esc(it.label || it.ref) + '</td><td><span class="pill ' + st[1] + '">' + QA.esc(st[0]) + '</span></td><td class="wrap">' + QA.esc(it.message || '') + '</td><td class="small">' + QA.esc((it.updated_at || '').slice(11, 19)) + '</td></tr>';
       });
-      html += '</tbody></table></div>';
+      itemsHtml += '</tbody></table></div>';
     }
-    html += '<div class="subhead">运行日志</div><pre class="logbox" id="jm-log"></pre>';
-    m.body.innerHTML = html;
+    if (m._itemsCache !== itemsHtml) {
+      var itemsEl = m.body.querySelector('#jm-items');
+      var oldBox = itemsEl.querySelector('.table-wrap');
+      var oldTop = oldBox ? oldBox.scrollTop : 0;
+      var oldLeft = oldBox ? oldBox.scrollLeft : 0;
+      itemsEl.innerHTML = itemsHtml;
+      var newBox = itemsEl.querySelector('.table-wrap');
+      if (newBox) { newBox.scrollTop = oldTop; newBox.scrollLeft = oldLeft; }
+      m._itemsCache = itemsHtml;
+    }
+
     var logEl = m.body.querySelector('#jm-log');
-    logEl.textContent = (job.logs || []).map(function (l) { return (l.ts || '').slice(11, 19) + '  ' + l.line; }).join('\n') || '（暂无日志）';
-    logEl.scrollTop = logEl.scrollHeight;
+    var logText = (job.logs || []).map(function (l) { return (l.ts || '').slice(11, 19) + '  ' + l.line; }).join('\n') || '（暂无日志）';
+    if (m._logCache !== logText) {
+      var oldLogTop = logEl.scrollTop;
+      var atBottom = (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) <= 8;
+      logEl.textContent = logText;
+      // 用户停在底部时自动跟随最新日志；用户往上翻看旧日志时保持原位置，不被拉回底部
+      logEl.scrollTop = atBottom ? logEl.scrollHeight : oldLogTop;
+      m._logCache = logText;
+    }
   }
 
   function openJob(id) {

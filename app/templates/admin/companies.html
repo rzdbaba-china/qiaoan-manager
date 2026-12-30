@@ -4,7 +4,7 @@
 <div class="page">
   <div class="page-head">
     <h1>已售公司列表（{{ '管理端' if not readonly else '只读查询' }}）</h1>
-    <div class="sub">数据来源：河南省四库一平台（hngcjs.hnjs.henan.gov.cn）　｜　{% if readonly %}只读查询：可筛选、查看公司与详尽信息；不可录入、编辑、删除、发起查询任务或导出，除电话外禁止复制{% else %}支持自定义显示列、批量查询、导出{% endif %}</div>
+    <div class="sub">数据来源：河南省四库一平台　｜　{% if readonly %}只读查询：可筛选、查看公司与详尽信息；不可录入、编辑、删除、发起查询任务或导出，除电话外禁止复制{% else %}支持自定义显示列、批量查询、导出{% endif %}</div>
   </div>
 
   <div class="card" style="padding:12px 14px">
@@ -25,6 +25,11 @@
         <option value="qual">资质到期预警</option>
         <option value="urgent">紧急（≤7天或已过期）</option>
         <option value="expired">已过期</option>
+        <option value="qual_expired">资质已过期</option>
+        <option value="safety_expired">安许已过期</option>
+        <option value="no_qual">无资质</option>
+        <option value="no_safety">无安许</option>
+        <option value="insufficient">注册人员不足</option>
       </select>
       <select id="f-vip">
         <option value="">全部客户</option>
@@ -62,42 +67,43 @@
       <button class="btn" id="btn-refresh-vip" title="立即把 VIP 客户组的全部公司查询一遍（VIP 客户组每天也会按设置自动更新四库信息）">查询VIP客户组</button>
       <span class="sep"></span>
       <button class="btn" id="btn-phone-sel">批量查电话</button>
-      <button class="btn blue" id="btn-detail-sel" title="先勾选 1 家公司，再点此按钮获取详尽信息（注册/三类/特种/技术工人并输出表格）">获取详尽信息（单选）</button>
       <span class="sep"></span>
       <button class="btn" id="btn-export-xlsx">导出 Excel</button>
       <button class="btn" id="btn-export-csv">导出 CSV</button>
-      <button class="btn" id="btn-columns">显示列设置</button>
       <span class="sep"></span>
       {% else %}
       <span class="pill blue">只读查询</span>
-      <span class="small muted">客户端可查询、查看并获取/重新获取公司详尽信息；录入、编辑、删除、其他查询任务、导出等操作仅管理端可用。</span>
+      <span class="small muted">客户端可查询、查看并批量获取/重新获取公司详尽信息；录入、编辑、删除、其他查询任务、导出等操作仅管理端可用。</span>
       <span class="sep"></span>
       {% endif %}
+      <button class="btn blue" id="btn-detail-sel" title="勾选一家或多家公司，批量获取详尽信息（注册/三类/特种/技术工人并输出表格）">获取详尽信息（批量）</button>
+      <button class="btn" id="btn-columns">显示列设置</button>
+      <span class="sep"></span>
       <a class="btn ghost" href="/admin/alerts">到期预警 →</a>
-      <a class="btn ghost" href="/admin/jobs">任务中心 →</a>
+      {% if not readonly %}<a class="btn ghost" href="/admin/jobs">任务中心 →</a>{% endif %}
     </div>
   </div>
 
+  {% if not readonly %}
   <div id="job-bar" class="card" style="display:none;padding:12px 14px;border-color:#bcd3f0;background:#f7faff">
     <div id="job-progress"></div>
     <div class="toolbar mt8" id="job-actions">
-      {% if not readonly %}
       <button class="btn small" data-jact="pause">暂停</button>
       <button class="btn small" data-jact="resume" style="display:none">继续</button>
       <button class="btn small danger" data-jact="cancel">取消任务</button>
-      {% endif %}
       <button class="btn small ghost" data-jact="hide">隐藏</button>
       <a class="btn small ghost" id="job-link" href="/admin/jobs">查看详情</a>
     </div>
   </div>
+  {% endif %}
 
   <div class="card" style="padding:12px 14px">
     <div class="toolbar mb8">
       <span id="summary" class="muted">加载中…</span>
       <span style="flex:1"></span>
-      {% if not readonly %}
       <label class="inline"><input type="checkbox" id="chk-all"> 全选本页</label>
       <span class="muted small">已选 <b id="sel-count">0</b> 家</span>
+      {% if not readonly %}
       <button class="btn small danger" id="btn-del-sel">删除选中</button>
       {% endif %}
     </div>
@@ -116,8 +122,27 @@
 (function () {
   var RO = {{ 'true' if readonly else 'false' }};
   var KIND_META = {{ person_kinds|tojson }};
-  var S = { page: 1, q: '', status: '', alarm: '', stale_days: '', missing: false, sort: '', vip: '', ps: (localStorage.getItem('qa_page_size') || '50') };
-  if (['50', '100', '200', 'all'].indexOf(S.ps) < 0) S.ps = '50';
+  function normalizePs(v) {
+    v = String(v == null ? '' : v).trim().toLowerCase();
+    if (v === 'all' || v === '全部') return 'all';
+    var n = parseInt(v, 10);
+    if (!isNaN(n) && n >= 10 && n <= 500) return String(n);
+    return '';
+  }
+  // 同步顶部「每页显示」下拉框；当保存了 10~500 的非预设值（如 300）时自动补一个选项并选中
+  function syncPsSelect() {
+    var sel = document.getElementById('f-pagesize');
+    if (!sel) return;
+    var v = S.ps || (S.pageSize ? String(S.pageSize) : '50');
+    if (v !== 'all' && !Array.prototype.some.call(sel.options, function (o) { return o.value === v; })) {
+      var o = document.createElement('option');
+      o.value = v; o.textContent = v;
+      var allOpt = sel.querySelector('option[value="all"]');
+      if (allOpt) sel.insertBefore(o, allOpt); else sel.appendChild(o);
+    }
+    sel.value = v;
+  }
+  var S = { page: 1, q: '', status: '', alarm: '', stale_days: '', missing: false, sort: '', vip: '', ps: normalizePs(localStorage.getItem('qa_page_size') || '') };
   var selected = new Set();
   var rowsById = {};
   var jobStop = null, curJob = null;
@@ -129,7 +154,8 @@
     S.stale_days = u.get('stale_days') || ''; S.sort = u.get('sort') || '';
     S.vip = u.get('vip') || '';
     S.missing = u.get('missing') === '1';
-    if (u.get('page_size') && ['50', '100', '200', 'all'].indexOf(u.get('page_size')) >= 0) S.ps = u.get('page_size');
+    var up = normalizePs(u.get('page_size'));
+    if (up) S.ps = up;
     document.getElementById('f-q').value = S.q;
     document.getElementById('f-status').value = S.status;
     document.getElementById('f-alarm').value = S.alarm;
@@ -137,7 +163,7 @@
     document.getElementById('f-stale').value = S.stale_days;
     document.getElementById('f-missing').checked = S.missing;
     document.getElementById('f-sort').value = S.sort;
-    document.getElementById('f-pagesize').value = S.ps;
+    syncPsSelect();
   })();
 
   function readFilters() {
@@ -182,6 +208,9 @@
     try { data = await QA.api('/api/admin/companies?' + qs(p)); }
     catch (e) { summary.textContent = '加载失败：' + e.message; QA.toast(e.message, 'error'); return; }
     S.page = data.page; S.pages = data.pages; S.total = data.total; S.pageSize = data.page_size;
+    // 首次进入未指定 page_size 时沿用服务端保存的 admin_page_size（10~500），并同步回下拉框
+    if (!S.ps) S.ps = data.all ? 'all' : String(data.page_size);
+    syncPsSelect();
     S.columns = data.columns; S.allColumns = data.all_columns;
     rowsById = {};
     (data.items || []).forEach(function (r) { rowsById[r.id] = r; });
@@ -193,7 +222,7 @@
   }
 
   function renderHead(cols) {
-    var html = '<tr>' + (RO ? '' : '<th style="width:34px"><input type="checkbox" id="chk-all-head" title="全选本页"></th>');
+    var html = '<tr><th style="width:34px"><input type="checkbox" id="chk-all-head" title="全选本页"></th>';
     cols.forEach(function (c) { html += '<th>' + QA.esc(c.label) + '</th>'; });
     html += '<th style="min-width:' + (RO ? '90px' : '210px') + '">操作</th></tr>';
     document.getElementById('tbl-head').innerHTML = html;
@@ -222,7 +251,7 @@
       var sl = r.safety_alert ? r.safety_alert.level : 0, ql = r.qual_alert ? r.qual_alert.level : 0;
       if (sl >= 4 || ql >= 4) cls = 'row-danger'; else if (sl >= 1 || ql >= 1) cls = 'row-warn';
       html += '<tr class="' + cls + '" data-id="' + r.id + '">';
-      if (!RO) html += '<td><input type="checkbox" class="row-chk" data-id="' + r.id + '"' + (selected.has(r.id) ? ' checked' : '') + '></td>';
+      html += '<td><input type="checkbox" class="row-chk" data-id="' + r.id + '"' + (selected.has(r.id) ? ' checked' : '') + '></td>';
       cols.forEach(function (c) { html += '<td>' + QA.cell(c.key, r) + '</td>'; });
       if (RO) {
         html += '<td class="nowrap"><button class="btn small blue" data-act="detail" data-id="' + r.id + '">详尽信息</button> ' +
@@ -303,7 +332,10 @@
   document.getElementById('f-vip').onchange = function () { readFilters(); load(1); };
   document.getElementById('f-sort').onchange = function () { readFilters(); load(1); };
   document.getElementById('f-pagesize').onchange = function () {
-    S.ps = this.value; localStorage.setItem('qa_page_size', S.ps); load(1);
+    S.ps = normalizePs(this.value) || '50';
+    localStorage.setItem('qa_page_size', S.ps);
+    syncPsSelect();
+    load(1);
   };
   document.getElementById('f-missing').onchange = function () { readFilters(); load(1); };
   document.getElementById('btn-reset').onclick = function () {
@@ -317,6 +349,7 @@
   function showJob(job) {
     curJob = job;
     var bar = document.getElementById('job-bar');
+    if (!bar) return;
     if (!job) { bar.style.display = 'none'; return; }
     bar.style.display = 'block';
     document.getElementById('job-progress').innerHTML = QA.progressHtml(job);
@@ -330,7 +363,8 @@
       else { pb.style.display = ''; rb.style.display = 'none'; }
     }
   }
-  document.getElementById('job-actions').addEventListener('click', async function (e) {
+  var jobActionsEl = document.getElementById('job-actions');
+  if (jobActionsEl) jobActionsEl.addEventListener('click', async function (e) {
     var b = e.target.closest('button[data-jact]');
     if (!b || !curJob) return;
     var a = b.getAttribute('data-jact');
@@ -407,11 +441,6 @@
     if (!selected.size) { QA.toast('请先勾选公司', 'warn'); return; }
     startJobReq('/api/admin/company-phone/refresh-batch', { ids: selIds() });
   };
-  document.getElementById('btn-detail-sel').onclick = function () {
-    if (selected.size !== 1) { QA.toast('「获取详尽信息」只支持单选：请先在表格里只勾选 1 家公司再点这个按钮', 'warn', 4000); return; }
-    var row = rowsById[selIds()[0]];
-    if (row) openDetail(row, true);
-  };
   document.getElementById('btn-export-xlsx').onclick = function () {
     var ids = selIds();
     var o = Object.assign(queryObj(), { format: 'xlsx' });
@@ -433,8 +462,19 @@
     } catch (e) { QA.toast(e.message, 'error'); }
   };
   document.getElementById('btn-add').onclick = openAdd;
-  document.getElementById('btn-columns').onclick = openColumns;
   }
+
+  document.getElementById('btn-detail-sel').onclick = function () {
+    if (!selected.size) { QA.toast('请先勾选一家或多家公司', 'warn'); return; }
+    var ids = selIds();
+    if (ids.length === 1) {
+      var row = rowsById[ids[0]];
+      if (row) openDetail(row, true);
+      return;
+    }
+    startDetailBatch(ids);
+  };
+  document.getElementById('btn-columns').onclick = openColumns;
 
 
   // ---------- 录入 ----------
@@ -551,7 +591,7 @@
       if (!groups[g]) { groups[g] = []; order.push(g); }
       groups[g].push(c);
     });
-    var html = '<div class="small muted mb8">勾选管理端列表中要显示的列（顺序固定）。客户端只读查看时沿用这里的列设置。</div>';
+    var html = '<div class="small muted mb8">勾选列表中要显示的列（顺序固定）。' + (RO ? '当前为客户端只读账号，保存后只影响客户端列表。' : '当前为管理端账号，保存后只影响管理端列表。') + '</div>';
     order.forEach(function (g) {
       html += '<div class="group-title">' + QA.esc(g) + '</div><div class="checks">';
       groups[g].forEach(function (c) {
@@ -559,9 +599,10 @@
       });
       html += '</div>';
     });
-    html += '<div class="form-row mt12" style="max-width:240px"><label>每页显示条数（10 ~ 500）</label><input type="number" id="col-pagesize" min="10" max="500" value="' + (S.pageSize || 50) + '"></div>';
+    var psInit = (S.ps && S.ps !== 'all') ? S.ps : (S.pageSize || 50);
+    html += '<div class="form-row mt12" style="max-width:240px"><label>每页显示条数（10 ~ 500）</label><input type="number" id="col-pagesize" min="10" max="500" value="' + psInit + '"><div class="desc">保存后会同时应用到顶部「每页显示」下拉框并记住该选择</div></div>';
     var m = QA.modal({
-      title: '管理端自定义显示列', size: 'mid', body: html,
+      title: (RO ? '客户端' : '管理端') + '自定义显示列', size: 'mid', body: html,
       footer: '<button class="btn" data-act="all">全选</button><button class="btn" data-act="none">清空</button><button class="btn" data-act="cancel">取消</button><button class="btn primary" data-act="ok">保存</button>'
     });
     m.foot.querySelector('[data-act=cancel]').onclick = m.close;
@@ -573,8 +614,17 @@
       if (!chosen.length) { QA.toast('至少保留一列', 'warn'); return; }
       // 按 ALL_COLUMNS 原顺序排列
       var ordered = S.allColumns.map(function (c) { return c.key; }).filter(function (k) { return chosen.indexOf(k) >= 0; });
+      var psVal = Number(document.getElementById('col-pagesize').value);
+      if (!isFinite(psVal) || psVal < 10 || psVal > 500 || Math.floor(psVal) !== psVal) {
+        QA.toast('每页显示条数请输入 10 ~ 500 的整数', 'warn'); return;
+      }
+      var pageSize = psVal;
       try {
-        var r = await QA.api('/api/admin/settings/display', { method: 'POST', body: { admin_columns: ordered, admin_page_size: Number(document.getElementById('col-pagesize').value) || 50 } });
+        var r = await QA.api('/api/account/columns', { method: 'POST', body: { columns: ordered, page_size: pageSize } });
+        S.pageSize = pageSize;
+        S.ps = String(pageSize);
+        localStorage.setItem('qa_page_size', S.ps);
+        syncPsSelect();
         QA.toast(r.message || '已保存', 'success'); m.close(); load(1);
       } catch (e) { QA.toast(e.message, 'error'); }
     };
@@ -622,7 +672,7 @@
     var c = d.company || {};
     var html;
     html = '<div class="toolbar mb8">' +
-      '<button class="btn primary small" id="dt-fetch">' + (has ? '重新获取详尽信息' : '获取详尽信息（约 15~25 秒）') + '</button>' +
+      '<button class="btn primary small" id="dt-fetch">' + (has ? '重新获取详尽信息' : '获取详尽信息') + '</button>' +
       (has ? '<a class="btn blue small" target="_blank" href="/api/admin/companies/' + cid + '/detail.html">企业信息页（四库模板）</a>' : '') +
       (has && !RO ? '<a class="btn blue small" href="/api/admin/companies/' + cid + '/detail.html?download=1">下载企业信息页 HTML</a>' : '') +
       (has && !RO ? '<a class="btn blue small" href="/api/admin/companies/' + cid + '/detail.xlsx">导出 Excel（分表）</a>' : '') +
@@ -647,9 +697,9 @@
         kvRow('法定代表人', c.legal_rep) + kvRow('所在城市', c.city) +
         kvRow('地址', c.address) + kvRow('人员是否充足', c.personnel_sufficient) +
         kvRow('安许编号', c.safety_cert_no) + kvRow('安许有效期至', c.safety_valid_until) +
+        kvRow('安许状态', c.safety_status) +
         kvRow('资质证书编号', c.qual_cert_nos) + kvRow('资质有效期至', c.qual_valid_until) +
-        kvRow('电话', c.phone) + kvRow('资质状态', c.qual_status) +
-        '</div>';
+        kvRow('电话', c.phone) + kvRow('资质状态', c.qual_status) + '</div>';
 
       // 资质
       html += '<div class="subhead" style="margin-top:6px">企业资质资格</div>' + qualHtml(d.qualifications);
@@ -728,8 +778,35 @@
     }
   }
 
+  function watchDetailBatchQuietly(jobId) {
+    if (jobStop) { jobStop(); jobStop = null; }
+    jobStop = QA.pollJob(jobId, function (job) {
+      if (job.status === 'done') {
+        QA.toast(job.message || '详尽信息获取完成', 'success', 5000);
+        load(S.page);
+      } else if (job.status === 'failed' || job.status === 'cancelled') {
+        QA.toast(job.message || '获取失败', 'error', 6000);
+        load(S.page);
+      }
+    }, 1500);
+  }
+
+  async function startDetailBatch(ids) {
+    try {
+      var r = await QA.api('/api/admin/companies/detail-batch', { method: 'POST', body: { ids: ids } });
+      QA.toast(r.message || '已开始批量获取详尽信息', 'success');
+      if (RO) watchDetailBatchQuietly(r.job_id); else watchJob(r.job_id, true);
+    } catch (e) {
+      var jid = e.data && (e.data.job_id || e.data.active_job_id);
+      if (e.status === 409 && jid) {
+        QA.toast(e.message, 'warn');
+        if (RO) watchDetailBatchQuietly(jid); else watchJob(jid, true);
+      } else QA.toast(e.message, 'error');
+    }
+  }
+
   // ---------- 启动 ----------
-  load(1).then(checkActiveJob);
+  load(1).then(function () { if (!RO) checkActiveJob(); });
 })();
 </script>
 {% endblock %}

@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import config, db, fields, security
-from .services import anomaly, backup, companies, detail, export, jobs, phone, scheduler
+from .services import anomaly, backup, cache_cleanup, companies, detail, export, jobs, phone, scheduler
 
 templates = Jinja2Templates(directory=str(config.APP_DIR / "templates"))
 
@@ -123,6 +123,9 @@ def login_page(request: Request):
 @app.get("/admin", include_in_schema=False)
 def admin_dashboard(request: Request):
     user = security.require_page_user(request)
+    if _is_readonly(user):
+        # 客户端不提供仪表盘，登录后首页直接进入公司列表
+        return RedirectResponse("/admin/companies")
     settings = db.get_settings()
     stats = companies.dashboard_stats(settings.get("alarm"))
     an_st = anomaly.stats()
@@ -183,6 +186,9 @@ def admin_anomalies_page(request: Request):
 @app.get("/admin/jobs", include_in_schema=False)
 def admin_jobs_page(request: Request):
     user = security.require_page_user(request)
+    if _is_readonly(user):
+        # 客户端不提供任务中心
+        return RedirectResponse("/admin/companies")
     settings = db.get_settings()
     return templates.TemplateResponse(request, "admin/jobs.html", _ctx(
         request, user, "jobs", settings=settings))
@@ -202,7 +208,8 @@ def admin_settings_page(request: Request):
     user = security.require_page_user(request, "admin")
     settings = db.get_settings()
     return templates.TemplateResponse(request, "admin/settings.html", _ctx(
-        request, user, "settings", settings=settings, settings_json=json.dumps(settings, ensure_ascii=False)))
+        request, user, "settings", settings=settings, settings_json=json.dumps(settings, ensure_ascii=False),
+        cache_stats=cache_cleanup.stats()))
 
 
 @app.get("/admin/backup", include_in_schema=False)
@@ -302,14 +309,56 @@ def api_admin_companies(request: Request):
     else:
         page_size = 0
     rows, settings = _filtered_admin_rows(qp)
+    display = settings.get("display") or {}
+    readonly = _is_readonly(user)
     if not raw_ps:
-        page_size = int(settings["display"].get("admin_page_size") or 50)
+        ps_key = "client_page_size" if readonly else "admin_page_size"
+        try:
+            page_size = int(display.get(ps_key) or display.get("admin_page_size") or 50)
+        except Exception:
+            page_size = 50
     pg = companies.paginate(rows, page, page_size)
-    cols = [c for c in settings["display"]["admin_columns"] if c in fields.FIELDS] or fields.ADMIN_DEFAULT_COLUMNS
+    cols_key = "client_columns" if readonly else "admin_columns"
+    default_cols = fields.ADMIN_DEFAULT_COLUMNS
+    cols = [c for c in (display.get(cols_key) or default_cols) if c in fields.FIELDS]
+    if not cols:
+        cols = list(default_cols)
     pg["columns"] = [{"key": c, "label": fields.FIELD_LABELS[c]} for c in cols]
     pg["all_columns"] = [{"key": c, "label": fields.FIELD_LABELS[c], "group": fields.FIELDS[c]["group"]} for c in fields.ALL_COLUMNS]
     pg["alarm"] = settings.get("alarm")
     return pg
+
+
+@app.post("/api/account/columns")
+async def api_account_columns(request: Request):
+    """公司列表自定义显示列：管理端与客户端各自保存自己的显示列，互不影响。"""
+    user = _require_staff(request)
+    data = await _json_body(request)
+    cols = [c for c in (data.get("columns") or data.get("admin_columns") or []) if c in fields.FIELDS]
+    if not cols:
+        return JSONResponse({"ok": False, "message": "至少保留一列"}, status_code=400)
+    settings = db.get_settings()
+    display = dict(settings.get("display") or {})
+    readonly = _is_readonly(user)
+    if readonly:
+        display["client_columns"] = cols
+        if "page_size" in data:
+            try:
+                display["client_page_size"] = max(10, min(500, int(data.get("page_size") or 50)))
+            except Exception:
+                display["client_page_size"] = 50
+    else:
+        display["admin_columns"] = cols
+        if "page_size" in data:
+            try:
+                display["admin_page_size"] = max(10, min(500, int(data.get("page_size") or 50)))
+            except Exception:
+                display["admin_page_size"] = 50
+    settings["display"] = display
+    db.save_settings(settings)
+    db.audit(user["username"], user.get("role") or "", "save_columns",
+             "%s %d 列" % ("client" if readonly else "admin", len(cols)), security.client_ip(request))
+    return {"ok": True, "message": "显示列已保存", "columns": cols}
 
 
 @app.post("/api/admin/companies")
@@ -470,21 +519,90 @@ def api_admin_export(request: Request):
 # ---------------------------------------------------------------------------
 # 管理端：详尽信息
 # ---------------------------------------------------------------------------
+@app.post("/api/admin/cache/cleanup")
+async def api_admin_cache_cleanup(request: Request):
+    """立即清理过时的详尽信息缓存 / 平台查询缓存。"""
+    user = _require_admin(request)
+    data = await _json_body(request)
+    cc = (db.get_settings().get("cache") or {})
+    try:
+        keep_days = int(data.get("keep_days") or cc.get("keep_days") or 30)
+    except Exception:
+        keep_days = 30
+    res = cache_cleanup.cleanup(
+        keep_days=keep_days,
+        clean_detail=bool(data.get("clean_detail", cc.get("clean_detail", True))),
+        clean_platform=bool(data.get("clean_platform", cc.get("clean_platform", True))),
+    )
+    if res.get("ok"):
+        db.update_section("cache", {
+            "last_clean_at": config.now_str(),
+            "last_clean_summary": (res.get("summary") or res.get("message") or "")[:500],
+        })
+    db.audit(user["username"], "admin", "cache_cleanup", res.get("summary") or res.get("message") or "",
+             security.client_ip(request))
+    return {**res, "stats": cache_cleanup.stats()}
+
+
+def _start_detail_job_for_ids(user: dict, ids: list[int], request: Request, single_cid: Optional[int] = None):
+    comps = []
+    seen = set()
+    for cid in ids:
+        if cid in seen:
+            continue
+        seen.add(cid)
+        comp = companies.get_company(cid)
+        if comp:
+            comps.append(comp)
+    if not comps:
+        return JSONResponse({"ok": False, "message": "公司不存在"}, status_code=404)
+    if jobs.has_running("detail"):
+        aj = jobs.active_job("detail")
+        own_job = bool(aj and aj.get("created_by") == user["username"])
+        payload = {"ok": False, "message": "已有详尽信息任务在进行中（#%s），请稍候" % (aj or {}).get("id")}
+        if own_job or not _is_readonly(user):
+            payload["active_job_id"] = (aj or {}).get("id")
+            payload["job"] = jobs.get_job(aj["id"]) if aj else None
+        else:
+            payload["message"] = "当前有详尽信息任务正在进行，请稍候再试"
+        return JSONResponse(payload, status_code=409)
+    if len(comps) == 1:
+        title = "获取详尽信息：%s" % (comps[0].get("name") or comps[0]["credit_code"])
+    else:
+        title = "批量获取详尽信息（%d 家）" % len(comps)
+    items = [(f"id:{c['id']}", c.get("name") or c["credit_code"]) for c in comps]
+    params = {"company_id": comps[0]["id"], "company_ids": [c["id"] for c in comps]} if len(comps) == 1 \
+        else {"company_ids": [c["id"] for c in comps]}
+    res = jobs.create_job("detail", title, params, items, created_by=user["username"])
+    db.audit(user["username"], user.get("role") or "", "start_detail",
+             "批量 %d 家：%s" % (len(comps), ",".join("#%d %s" % (c["id"], c.get("name") or c["credit_code"]) for c in comps[:30])),
+             security.client_ip(request))
+    msg = "已开始获取详尽信息" if len(comps) == 1 else "已开始批量获取详尽信息（%d 家）" % len(comps)
+    return {"ok": True, "job_id": res["id"], "total": len(comps), "message": msg}
+
+
+@app.post("/api/admin/companies/detail-batch")
+async def api_admin_detail_batch_start(request: Request):
+    """批量获取/重新获取公司详尽信息（body: {ids: [...]}）。"""
+    user = _require_staff(request)
+    data = await _json_body(request)
+    raw_ids = data.get("ids") or []
+    ids = []
+    for x in raw_ids:
+        try:
+            ids.append(int(x))
+        except Exception:
+            continue
+    if not ids:
+        return JSONResponse({"ok": False, "message": "请先勾选至少一家公司"}, status_code=400)
+    return _start_detail_job_for_ids(user, ids, request)
+
+
 @app.post("/api/admin/companies/{cid}/detail")
 async def api_admin_detail_start(cid: int, request: Request):
     # 管理端与客户端均可获取/重新获取公司详尽信息
     user = _require_staff(request)
-    comp = companies.get_company(cid)
-    if not comp:
-        raise HTTPException(404, "公司不存在")
-    if jobs.has_running("detail"):
-        aj = jobs.active_job("detail")
-        return JSONResponse({"ok": False, "message": "已有详尽信息任务在进行中（#%s），请稍候" % (aj or {}).get("id"),
-                             "active_job_id": (aj or {}).get("id"), "job": jobs.get_job(aj["id"]) if aj else None}, status_code=409)
-    res = jobs.create_job("detail", "获取详尽信息：%s" % (comp.get("name") or comp["credit_code"]),
-                          {"company_id": cid}, [(f"id:{cid}", comp.get("name") or comp["credit_code"])], created_by=user["username"])
-    db.audit(user["username"], user.get("role") or "", "start_detail", "#%d %s" % (cid, comp.get("name")), security.client_ip(request))
-    return {"ok": True, "job_id": res["id"], "message": "已开始获取详尽信息（约 15~25 秒）"}
+    return _start_detail_job_for_ids(user, [cid], request, single_cid=cid)
 
 
 @app.get("/api/admin/companies/{cid}/detail")
@@ -639,17 +757,22 @@ def api_admin_anomaly_export(request: Request):
 # ---------------------------------------------------------------------------
 @app.get("/api/admin/jobs")
 def api_admin_jobs(request: Request):
-    _require_staff(request)
+    # 任务中心仅管理端可见，客户端不可查看正在进行的任务列表
+    _require_admin(request)
     limit = int(request.query_params.get("limit") or 30)
     return {"items": jobs.list_jobs(limit)}
 
 
 @app.get("/api/admin/jobs/{job_id}")
 def api_admin_job(request: Request, job_id: int):
-    _require_staff(request)
+    user = _require_staff(request)
     j = jobs.get_job(job_id)
     if not j:
         raise HTTPException(404, "任务不存在")
+    if _is_readonly(user):
+        # 客户端只能查看自己发起的「获取详尽信息」进度，不能查看其它进行中任务
+        if j.get("kind") != "detail" or j.get("created_by") != user["username"]:
+            raise HTTPException(403, "无权查看该任务")
     return j
 
 
@@ -768,7 +891,31 @@ async def api_admin_settings_save(request: Request, section: str):
         if not cols:
             cols = list(fields.ADMIN_DEFAULT_COLUMNS)
         new_section["admin_columns"] = cols
-        new_section["admin_page_size"] = max(10, min(500, int(new_section.get("admin_page_size") or 50)))
+        client_cols = [c for c in (new_section.get("client_columns") or []) if c in fields.FIELDS]
+        if not client_cols:
+            client_cols = list(fields.ADMIN_DEFAULT_COLUMNS)
+        new_section["client_columns"] = client_cols
+        try:
+            new_section["admin_page_size"] = max(10, min(500, int(new_section.get("admin_page_size") or 50)))
+        except Exception:
+            new_section["admin_page_size"] = 50
+        try:
+            new_section["client_page_size"] = max(10, min(500, int(new_section.get("client_page_size") or 50)))
+        except Exception:
+            new_section["client_page_size"] = 50
+    if section == "cache":
+        try:
+            new_section["keep_days"] = max(1, min(3650, int(new_section.get("keep_days") or 30)))
+        except Exception:
+            new_section["keep_days"] = 30
+        t = str(new_section.get("daily_time") or "").strip()
+        try:
+            hh, mm = [int(x) for x in t.split(":")[:2]]
+            assert 0 <= hh <= 23 and 0 <= mm <= 59
+            new_section["daily_time"] = "%02d:%02d" % (hh, mm)
+        except Exception:
+            new_section["daily_time"] = "03:30"
+        new_section["mode"] = "daily"
     if section == "phone":
         srcs = [s for s in (new_section.get("sources") or []) if s in ("qcc", "tyc")]
         new_section["sources"] = srcs or ["qcc", "tyc"]

@@ -125,6 +125,7 @@ def lookup(
     sources: Optional[Sequence[str]] = None,
     use_cache: bool = True,
     refresh: bool = False,
+    should_cancel=None,
 ) -> LookupResult:
     """按统一社会信用代码查询公司名称与电话。
 
@@ -145,7 +146,9 @@ def lookup(
       - r.blocked_sources   触发风控的数据源（冷却中）
     只有代码格式非法才抛 InvalidCreditCode。
     """
-    return get_engine().lookup(credit_code, sources=sources, use_cache=use_cache, refresh=refresh)
+    return get_engine().lookup(
+        credit_code, sources=sources, use_cache=use_cache, refresh=refresh, should_cancel=should_cancel,
+    )
 
 
 def lookup_many(
@@ -167,14 +170,14 @@ def lookup_many(
     return out
 
 
-def check_login(sources: Optional[Sequence[str]] = None) -> dict:
+def check_login(sources: Optional[Sequence[str]] = None, should_cancel=None) -> dict:
     """主动检查各数据源登录态（各打开一次搜索页）。
 
     返回 {source: {"valid": True/False/None, "message": str, "url": str}}
     valid=None 表示被风控/冷却等临时原因挡住，暂时无法判断。
     发现失效时会写入 auth_status.json、写错误日志、触发失效监听回调与 Webhook。
     """
-    return get_engine().check_login(sources=sources)
+    return get_engine().check_login(sources=sources, should_cancel=should_cancel)
 
 
 def clear_login(source: str) -> dict:

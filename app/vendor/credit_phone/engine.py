@@ -80,12 +80,28 @@ class Engine:
         return self.adapters[source]
 
     # ---------------- 对外主接口 ----------------
+    @staticmethod
+    def _check_cancel(should_cancel) -> None:
+        if callable(should_cancel):
+            should_cancel()
+
+    @staticmethod
+    def _sleep_cancelable(seconds: float, should_cancel) -> None:
+        end = time.monotonic() + max(0.0, float(seconds))
+        while True:
+            Engine._check_cancel(should_cancel)
+            remain = end - time.monotonic()
+            if remain <= 0:
+                return
+            time.sleep(min(0.2, remain))
+
     def lookup(
         self,
         credit_code: str,
         sources: Optional[Sequence[str]] = None,
         use_cache: bool = True,
         refresh: bool = False,
+        should_cancel=None,
     ) -> LookupResult:
         code = uscc.validate(credit_code)
         src_list = list(sources) if sources else list(self.cfg.get("sources", ["qcc", "tyc"]))
@@ -94,12 +110,16 @@ class Engine:
                 raise ValueError(f"未知数据源：{s}（可选：{', '.join(ADAPTERS)}）")
 
         with self._lock:
+            self._check_cancel(should_cancel)
             t0 = time.time()
             res = LookupResult(credit_code=code)
             pending: List[str] = []
             cached_n = 0
             for s in src_list:
                 c = self._cache_get(s, code) if (use_cache and not refresh) else None
+                if c is not None and not c.phones and not self._empty_cache_enabled():
+                    # 关闭空结果缓存后，旧的无电话缓存也视为未命中，强制重新访问网站
+                    c = None
                 if c is not None:
                     res.sources[s] = c
                     self._merge(res, c)
@@ -120,9 +140,10 @@ class Engine:
             ordered = self._order_pending(src_list, pending) if load_balance else list(pending)
             fast_fail = bool(load_balance and len(pending) > 1)
             for s in ordered:
+                self._check_cancel(should_cancel)
                 if stop_first and res.phones:
                     break
-                sr = self._query_source(s, code, fast_fail=fast_fail)
+                sr = self._query_source(s, code, fast_fail=fast_fail, should_cancel=should_cancel)
                 res.sources[s] = sr
                 self._note_source_result(s, sr)
                 if sr.ok:
@@ -187,7 +208,8 @@ class Engine:
         log.warning("[balance] %s 暂不可用，冷却 %.0f 秒（连续失败 %d 次）：%s",
                     source, cd, cnt, (sr.error or sr.status or "")[:120])
 
-    def _query_source(self, source: str, code: str, fast_fail: bool = False) -> SourceResult:
+    def _query_source(self, source: str, code: str, fast_fail: bool = False, should_cancel=None) -> SourceResult:
+        self._check_cancel(should_cancel)
         t0 = time.time()
         adapter = self._adapter(source)
         rcfg = self.cfg.get("retry", {}) or {}
@@ -202,8 +224,9 @@ class Engine:
 
         last_error: Optional[str] = None
         for attempt in range(max_retries + 1):
+            self._check_cancel(should_cancel)
             try:
-                gate = (lambda s=source: self.throttle.acquire(s, max_wait=max_wait))
+                gate = (lambda s=source: self.throttle.acquire(s, max_wait=max_wait, should_cancel=should_cancel))
                 sr = adapter.query(code, gate=gate)  # type: ignore[attr-defined]
                 self.throttle.note_success(source)
                 notify.mark_valid(self.cfg, source)
@@ -257,7 +280,7 @@ class Engine:
                 if attempt >= max_retries:
                     return SourceResult(source=source, status="error", error=str(e),
                                         elapsed_ms=int((time.time() - t0) * 1000))
-                time.sleep(wait)
+                self._sleep_cancelable(wait, should_cancel)
 
             except Exception as e:  # 兜底，避免把第三方异常抛给调用方软件
                 last_error = f"{type(e).__name__}: {e}"
@@ -265,7 +288,7 @@ class Engine:
                 if attempt >= max_retries:
                     return SourceResult(source=source, status="error", error=last_error,
                                         elapsed_ms=int((time.time() - t0) * 1000))
-                time.sleep(min(60, base * (attempt + 1)))
+                self._sleep_cancelable(min(60, base * (attempt + 1)), should_cancel)
 
         return SourceResult(source=source, status="error", error=last_error or "未知错误",
                             elapsed_ms=int((time.time() - t0) * 1000))
@@ -289,13 +312,27 @@ class Engine:
             log.exception("读取缓存失败")
             return None
 
+    def _empty_cache_enabled(self) -> bool:
+        """是否启用空结果缓存：显式开关优先，同时 ttl_empty_days<=0 也视为关闭。"""
+        if not bool(self.cfg.get("cache.empty_enabled", True)):
+            return False
+        try:
+            return float(self.cfg.get("cache.ttl_empty_days", 3)) > 0
+        except (TypeError, ValueError):
+            return True
+
     def _cache_put(self, source: str, code: str, sr: SourceResult) -> None:
         if not self.cache:
             return
-        if sr.status == "ok" and sr.phones:
+        has_phone = sr.status == "ok" and bool(sr.phones)
+        if has_phone:
             ttl_days = float(self.cfg.get("cache.ttl_success_days", 30))
         else:
+            if not self._empty_cache_enabled():
+                return
             ttl_days = float(self.cfg.get("cache.ttl_empty_days", 3))
+        if ttl_days <= 0:
+            return
         try:
             self.cache.put(source, code, sr, ttl_days * 86400)
         except Exception:
@@ -317,7 +354,7 @@ class Engine:
         """最近一次记录的登录态状态（不发网络请求）：{source: {valid, checked_at, message, ...}}"""
         return notify.get_auth_status(self.cfg)
 
-    def check_login(self, sources: Optional[Sequence[str]] = None) -> Dict[str, dict]:
+    def check_login(self, sources: Optional[Sequence[str]] = None, should_cancel=None) -> Dict[str, dict]:
         """主动检查各数据源登录态：对每个源打开一次搜索页判断是否被跳回登录页。
 
         返回 {source: {"valid": True/False/None, "message": str, "url": str}}
@@ -330,6 +367,7 @@ class Engine:
         out: Dict[str, dict] = {}
         with self._lock:
             for s in src_list:
+                self._check_cancel(should_cancel)
                 if s not in ADAPTERS:
                     out[s] = {"valid": None, "message": f"未知数据源：{s}", "url": ""}
                     continue
@@ -338,7 +376,7 @@ class Engine:
                     self.session.ensure_auth(s)  # type: ignore[union-attr]
                     tab = self.session.open(  # type: ignore[union-attr]
                         adapter.search_url(check_code),  # type: ignore[attr-defined]
-                        gate=lambda s=s: self.throttle.acquire(s, max_wait=max_wait),
+                        gate=lambda s=s: self.throttle.acquire(s, max_wait=max_wait, should_cancel=should_cancel),
                     )
                     text = ""
                     try:

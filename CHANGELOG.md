@@ -4,6 +4,410 @@
 
 ---
 
+## 2026-12-30 详尽信息缓存清理、安许状态列、自定义显示列、批量获取详尽信息
+
+### 需求与现象
+
+1. **缓存清理**：详尽信息获取后会缓存过时的注册/三类/特种/技术/职称人员数据，需要提供定期清理过时缓存的选项。
+2. **安许状态列**：公司列表缺少安许状态列。例如 `91410100MA9LTNT91E` 应显示「无」，`91411402MADCFLNFXX` 应显示「有效」；只展示网页原文，不按有效期推断或补全。
+3. **自定义显示列**：公司列表需要提供自定义显示列选项（管理端与客户端只读列表都要可用）。
+4. **批量获取详尽信息**：原「获取详尽信息」只允许单选，需要支持勾选多家公司批量制作。
+
+### 方案
+
+1. **缓存清理**
+   - 新增 `app/services/cache_cleanup.py`：
+     - 清理超过保留天数的 `company_details` / `company_persons` 详尽信息缓存，并清空对应公司的 `detail_fetched_at`；
+     - 清理 `hn_cache.sqlite` 中超过保留天数的平台查询缓存；
+     - 提供 `stats()` 缓存统计（详尽信息家数/人员条数/最早最新时间、平台缓存条数/大小）。
+   - `db.DEFAULT_SETTINGS` 新增 `cache` 分区：`auto_clean`（默认开启）、`daily_time=03:30`、`keep_days=30`、`clean_detail`、`clean_platform`、`last_clean_at`、`last_clean_summary`。
+   - 调度器每 15 秒检查一次，按 `daily_time` 每天定时执行清理并写入 `scheduler_runs`；后台清理只删除缓存，不删除公司记录和列表基本信息。
+   - 系统设置新增「缓存清理」标签页：显示当前缓存统计、开关、执行时间、保留天数、清理范围，以及「保存缓存清理设置」「立即清理」按钮；管理端接口 `POST /api/admin/cache/cleanup`，保存校验 `keep_days` 1~3650、时间格式。
+2. **安许状态列**
+   - `fields.FIELD_DEFS` 将 `safety_status` 列名改为「安许状态」，并放到安许编号之后；默认管理端/客户端显示列都包含该列。
+   - 一次性迁移：已保存的 `display.admin_columns` / `client_columns` 若缺少 `safety_status`，自动插入到 `safety_cert_no` 之后（`kv_store` 标记 `migration_safety_col_v1`，之后尊重用户自定义）。
+   - `fields.safety_status_text()` 只取网页证书状态原文；网页证书状态为空且无安许证书（`fetch_status` 为 `ok/partial` 且 `safety_cert_no` 为空）时显示「无」，不按日期推断。`fields.decorate()`、详情弹窗、导出均走该显示值。
+   - `hngcjs.fetch()` 与 `detail.fetch_detail()` 抓取后写入同样的「无」兜底；不做有效期推断。
+   - 客户端的 `CLIENT_COLUMNS` 加入 `safety_status`。
+3. **自定义显示列**
+   - 新增 `display.client_columns`、`display.client_page_size` 默认设置；`GET /api/admin/companies` 按角色读取对应显示列。
+   - 新增 `POST /api/account/columns`：管理端与客户端各自保存自己的显示列（及每页条数），互不影响，校验至少保留一列。
+   - 公司列表工具栏「显示列设置」按钮对管理端和客户端都显示；弹窗标题/说明区分当前角色；客户端只读列表也支持勾选、全选本页。
+4. **批量获取详尽信息**
+   - 新增 `POST /api/admin/companies/detail-batch`（body: `{ids:[...]}`），与单公司接口共用 `_start_detail_job_for_ids()`：按所选公司创建 `kind=detail` 任务，item 为 `id:<cid>`，支持进度、暂停/继续/取消（管理端任务条）和失败项记录。
+   - 公司列表勾选框对管理端与客户端都显示；工具栏按钮改为「获取详尽信息（批量）」。勾选 1 家时仍打开该公司的详情弹窗；勾选多家时创建批量任务。
+   - 管理端沿用任务条展示批量进度；客户端不显示任务中心/任务条，仅在后台静默轮询自己发起的批量任务，完成后提示并刷新列表；若已有他人任务在跑，客户端只提示稍候，不暴露任务。
+   - 任务日志/提示去掉「约 15~25 秒」之类的耗时估算文案。
+
+### 涉及文件
+
+- `app/services/cache_cleanup.py`（新增）
+- `app/services/scheduler.py`
+- `app/db.py`
+- `app/fields.py`
+- `app/services/hngcjs.py`
+- `app/services/detail.py`
+- `app/services/jobs.py`
+- `app/main.py`
+- `app/templates/admin/settings.html`
+- `app/templates/admin/companies.html`
+- `CHANGELOG.md`
+
+### 验证
+
+- `py_compile` 通过（main/db/fields/cache_cleanup/scheduler/detail/hngcjs/jobs）；
+- Jinja 模板解析通过；`node --check` 检查 `companies.html` / `settings.html` 内联脚本通过；
+- 离线临时库验证：新默认显示列含 `safety_status`；空状态无安许证书显示「无」、有效显示「有效」；缓存清理只删除超过保留天数的 1 家旧详尽信息与 1 条人员记录，保留新缓存；
+- 已部署到线上（`192.168.50.138:8692`，容器 healthy）并验证：
+  - 列表接口管理端/客户端列均包含 `safety_status`；`91410100MA9LTNT91E` 显示「无」，`91411402MADCFLNFXX` 显示「有效」；详情弹窗同值；
+  - 系统设置页出现「缓存清理」标签、当前缓存统计与「立即清理」按钮，`POST /api/admin/cache/cleanup` 返回成功且未误删 22 家近期详尽信息；
+  - 客户端 `POST /api/account/columns` 保存成功且不影响管理端显示列；
+  - 批量接口实测 `POST /api/admin/companies/detail-batch` 勾选 2 家公司（任务 #67），约 30s 完成，成功 2 失败 0，两家详情均已更新落库。
+
+---
+
+## 2026-12-30 详尽信息制作耗时优化
+
+### 现象
+
+近期线上详尽信息任务实测耗时：河南则远约 16s、商丘窦葛约 23~27s、商丘邦兑约 20s；页面只有开始/结束两条日志，等待时间偏长。
+
+### 原因
+
+- 详尽信息一次需要依次请求企业详情页、过验证码、资质资格、证书办结档案、在建项目/业绩、注册人员（平台限制每页 10 条，31 人需 4 页）、职称/三类/特种/技术工人、信用等约 14~19 个接口；
+- 客户端默认请求间隔为 1.0 秒，19 个请求仅节流等待就接近 19 秒，叠加接口响应后达到 20~27 秒。
+
+### 优化与取舍
+
+- 将详尽信息抓取默认请求间隔由 `1.0s` 调整为 `0.6s`（保留 `HN_REQUEST_INTERVAL` 环境变量覆盖能力，出现限流时可通过环境变量调回）。
+- 实测验证：河南则远全流程 13.04s（由 16s 降到约 13s，约快 19%），无 warnings、无限流。
+- 没有采用加大注册人员分页（实测 `registerPersonList` pageSize=20 会触发站点 429 限流并重试 4 次仍失败，保持平台稳定值 10）和并发抓取（避免并发请求触发平台风控、导致整次抓取失败）。
+
+### 涉及文件
+
+- `app/services/detail.py`
+
+### 验证
+
+- `py_compile` 通过；
+- 平台实测 `HnClient(interval=0.6).get_company(河南则远)` 总耗时 13.04s、完成全部栏目无告警；
+- 部署后容器健康检查通过。
+
+---
+
+## 2026-12-30 详尽信息：补齐注册/特种/技术/职称人员身份证号列
+
+### 现象
+
+查看 `91411729MA9LAN5879`（商丘窦葛建筑工程有限公司）的详尽信息时，所有人员都没有完整 18 位身份证号；其中注册人员、特种工人连脱敏身份证号也没有显示，疑似存在遗漏。
+
+### 排查结论
+
+- 重新检查四库平台该企业 14 个栏目接口的原始返回：
+  - 三类人员 13 人：平台 `sfzh` 均为脱敏值（如 `410*************41`）；
+  - 注册人员 31 人：平台 `idcard18` 均为脱敏值（如 `320************636`）；
+  - 特种工人 5 人：平台 `sfzh` 均为脱敏值（如 `340*************08`）；
+  - 职称人员 0 人、技术工人 0 人：平台接口返回为空，非解析遗漏；14 个栏目均无 warnings/失败；
+  - 对整个原始返回递归扫描：不存在任何未脱敏的 18 位身份证号（脱敏字段共 98 处，全部为平台返回的 `*` 掩码），平台侧不提供完整号码，无法通过程序还原。
+- 我司解析确实存在一处遗漏：`normalize_persons()` 原先只在三类人员映射 `id_card`，注册人员的 `idcard18`、特种工人的 `sfzh` 被 `_ID_KEYS` 过滤后没有进入详情表；技术工人/职称人员同样未映射身份证号；详情页 HTML 也只有三类人员表有「身份证号」列。
+
+### 方案
+
+- `detail.normalize_persons()`：
+  - 新增 `_id_card_value()`，兼容 `idcard18/idcard/idCard/sfzh/zjhm/idNo/idno/idcard15`，统一去空白并大写；
+  - 注册人员、特种工人、技术工人、职称人员均写入 `id_card`，并同步存入 `extra_json["身份证号"]`（与三类人员存储方式一致，不改表结构）；
+  - 注册人员性别兼容 `sex` 字段，特种工人发证日期兼容 `fzsj` 字段。
+- `detail.get_detail()`：所有人员类别统一从 `extra_json["身份证号"]` 取出 `id_card`，并在「其他/备注」文本中排除身份证号避免重复显示。
+- `fields.PERSON_KINDS`：注册人员、特种工人、技术工人、职称人员导出列均新增「身份证号」列（详尽信息 Excel 与详情弹窗同步生效）。
+- `detail/company_full.html`：注册人员、特种工人、技术工人、职称人员表格均新增「身份证号」列；页面增加说明「身份证号以平台返回为准，平台脱敏无法还原完整号码」。
+- 线上存量 19 家详尽信息从已保存的 `data_json` 中回填脱敏身份证号，无需重新抓取平台。
+
+### 涉及文件
+
+- `app/services/detail.py`
+- `app/fields.py`
+- `app/templates/detail/company_full.html`
+
+### 验证
+
+- `detail.py`、`fields.py` 通过 `py_compile`，详情模板通过 Jinja 解析；
+- 离线构造注册/特种人员记录验证：`idcard18`/`sfzh` 均正确进入 `id_card` 与 extra，原有 `certnum` 等其他字段不丢；
+- 部署后对 `91411729MA9LAN5879` 存量数据执行回填，核对三类 13、注册 31、特种 5 人均展示脱敏身份证号；平台原始返回确认无完整号码。
+
+---
+
+## 2026-12-30 客户端：隐藏仪表盘/任务中心与进行中任务
+
+### 现象
+
+- 客户端顶部导航仍显示「仪表盘」「任务中心」；访问 `/admin` 会看到管理端仪表盘（含 VIP 提醒、进行中任务等）；
+- 公司列表页会轮询 `/api/admin/jobs` 并把管理端正在运行的刷新/电话/详尽信息任务显示在顶部任务条，还可点进任务中心；
+- `/admin/jobs` 页面及任务列表/详情接口对客户端只读账号也开放，客户端能看到正在进行的任务。
+
+### 方案
+
+- 页面导航 `base.html`：客户端导航移除「仪表盘」「任务中心」，只保留「公司列表 / 到期预警 / 异常人员名单」；
+- 页面路由：
+  - `/admin`（仪表盘）客户端访问直接重定向到 `/admin/companies`，客户端首页即公司列表；
+  - `/admin/jobs`（任务中心）客户端访问直接重定向到 `/admin/companies`；
+- 公司列表 `companies.html`：
+  - 只读客户端不渲染顶部任务条 `#job-bar` 与「任务中心 →」按钮；
+  - 页面初始化时客户端不调用 `checkActiveJob()`，不轮询全局任务列表；相关任务条 DOM 操作增加空值保护；
+  - 客户端仍保留「获取/重新获取详尽信息」功能，弹窗内只轮询自己发起的详情任务进度。
+- 任务接口权限：
+  - `GET /api/admin/jobs` 改为仅管理端可访问；
+  - `GET /api/admin/jobs/{job_id}` 客户端仅能访问自己发起的 `kind=detail` 任务，其它任务返回 403；
+  - `POST /api/admin/companies/{cid}/detail` 遇到已有详情任务时，若为他人任务，对客户端不再返回 `active_job_id/job`，只提示稍后再试；自己发起的任务仍可继续轮询；
+  - 任务暂停/继续/取消接口原本就仅管理端可用，保持不变。
+
+### 涉及文件
+
+- `app/templates/base.html`
+- `app/main.py`
+- `app/templates/admin/companies.html`
+
+### 验证
+
+- `app/main.py` 通过 `py_compile`；
+- `base.html`、`companies.html` 通过 Jinja 模板解析与内联脚本 `node --check`；
+- 逻辑核对：客户端登录后 `/`、`/admin`、`/admin/jobs` 均落到公司列表；客户端页面源码不再包含任务中心入口与任务条；`GET /api/admin/jobs` 返回 403，仅本账号详情任务可查询进度。
+
+---
+
+## 2026-12-30 到期预警：顶部预警方框点击筛选下方列表
+
+### 现象
+
+到期预警页顶部统计方框（预警范围内公司数、安许预警、资质预警、安许与资质同时预警、紧急、已过期）仅作统计展示，点击无反应；下方列表只能靠关键词搜索，无法按这些预警分类直接筛检。
+
+### 方案
+
+- 到期预警页把统计方框改为可点击筛选卡片，当前选中的卡片高亮，并在工具栏显示「当前筛选：xxx（N 家）」；
+- 六个分类筛选规则：
+  - 预警范围内公司数：全部预警公司；
+  - 安许预警：`safety_alert.level >= 1`；
+  - 资质预警：`qual_alert.level >= 1`；
+  - 安许与资质同时预警：安许、资质均在预警范围；
+  - 紧急（≤7天或已过期）：`max(safety_alert.level, qual_alert.level) >= 3`；
+  - 已过期：`max(safety_alert.level, qual_alert.level) >= 4`；
+- 统计数字始终基于接口返回的全部预警公司计算，点击分类只筛下方列表；再次点击已选中的分类可恢复显示全部；
+- 关键词搜索重新加载后保持当前预警分类筛选。
+
+### 涉及文件
+
+- `app/templates/admin/alerts.html`
+
+### 验证
+
+- Jinja 模板解析通过，内联脚本通过 `node --check`；
+- 逻辑核对：各分类计数与原统计口径一致；点击「安许预警」「已过期」等卡片后下方列表只显示对应公司，并显示当前筛选提示与家数。
+
+---
+
+## 2026-12-30 任务中心：运行中任务取消失效 / 取消滞后修复
+
+### 现象
+
+- 任务处于排队状态时点「取消」，随后任务仍照常开始运行；
+- 运行中的批量查询、详尽信息、电话查询、异常名单同步任务点「取消」后，界面长时间仍显示运行中，必须等当前公司抓取/电话查询/长休息结束才停止，甚至看起来完全取消不了。
+
+### 原因
+
+- `_run_job()` 启动时把 `pause_requested=0, cancel_requested=0` 一起清零，排队阶段写入的 `cancel_requested=1` 会被覆盖；
+- `cancel_job()` 只写标志，不更新界面可感知的状态/提示；
+- 各任务只在「每家公司开始前」检查一次取消标志，真正耗时的抓取、详情请求、电话查询以及退避/长休息（可达数十秒到数分钟）内部没有取消检查；
+- 抓取器/客户端内大量 `except Exception` 兜底捕获，普通异常形式的取消信号会被吞掉并记成普通失败。
+
+### 方案
+
+- 新增 `JobCancelled(BaseException)` 取消信号：不继承 `Exception`，可以穿透各模块的 `except Exception` 兜底，统一由 `_run_job()` 捕获并标记为 `cancelled`。
+- `_run_job()` 启动时不再清空 `cancel_requested`；若排队阶段已被取消，进入任务后先检查标志并直接结束。
+- `cancel_job()` 对未启动/无线程的任务立即标记取消；对运行中的任务写入「正在取消…」提示，并保留取消标志等待线程在 0.2 秒级内响应。
+- `jobs._cancel_check(job_id)` 生成取消回调，传入各任务：
+  - 批量刷新：`HnFetcher` 新增 `should_cancel`，`_gap()`、请求前、每次验证码/限流/网络重试等待改为可中断等待，最长 0.2 秒响应取消；
+  - 详尽信息：`fetch_detail(..., should_cancel=...)` → `hnjz_company.get_company(..., should_cancel=...)`，客户端 `_throttle`、验证码、接口/页面重试等待均可中断；
+  - 电话查询：`phone.lookup(..., should_cancel=...)` → `credit_phone.lookup` → `Engine.lookup` → `_query_source`/`Throttle.acquire`，节流等待、长休息、限流/解析退避等待均可中断；
+  - 异常名单快速核对：`quick_search_by_company` 增加 `should_stop`，分页等待与 429 等待可立即停止并返回取消结果；全量同步沿用已有中断等待逻辑，取消后补充提示并写「任务已取消」日志；
+  - 登录态检查：`check_login` 透传取消回调，节流等待可中断。
+- 前端不需要额外改动：任务列表/详情仍按轮询刷新，取消后后端在 0.2 秒级内落为「已取消」，并清空当前处理项。
+
+### 涉及文件
+
+- `app/services/job_cancel.py`：新增 `JobCancelled` 取消信号。
+- `app/services/jobs.py`：`cancel_job()`、`_run_job()`、`_finish_cancelled()`、`_cancel_check()`，以及刷新/详尽/电话/异常/登录态检查任务的取消回调透传。
+- `app/services/hngcjs.py`：`HnFetcher` 支持 `should_cancel`、`_check_cancel()`、`_sleep()`，所有重试/间隔等待改为可中断。
+- `app/services/detail.py`、`app/vendor/hnjz_company/__init__.py`、`app/vendor/hnjz_company/client.py`：详尽信息抓取透传取消回调，客户端等待可中断。
+- `app/services/phone.py`、`app/vendor/credit_phone/__init__.py`、`app/vendor/credit_phone/engine.py`、`app/vendor/credit_phone/throttle.py`：电话查询透传取消回调，节流/退避等待可中断。
+- `app/services/anomaly.py`：快速核对支持取消检查。
+
+### 验证
+
+- `py_compile` 全部改动文件通过；
+- 离线测试：`HnFetcher._sleep(10)`、`HnClient._sleep(10)`、`Engine._sleep_cancelable(300)` 在取消回调触发后均约 0.20 秒抛出 `JobCancelled`；
+- 模拟排队阶段已写 `cancel_requested=1` 的任务调用 `_run_job()`，任务直接标记 `cancelled`，未调用刷新逻辑；
+- 生效后部署到服务器并核对容器健康状态。
+
+---
+
+## 2026-12-30 页面文案：去掉来源路径与工作逻辑类说明
+
+### 现象
+
+异常名单页标题下方显示「来源：hngcjs.hnjs.henan.gov.cn/site/sysCms/regPeersonError（平台每页固定 10 条，全量约 330+ 页，可断点续跑）」；设置页等位置也出现接口名、页码估算、429/3303、内部模块名等工作逻辑说明，面向业务使用显得杂乱。
+
+### 方案
+
+- 异常名单页：副标题改为「平台公示的异常注册人员名单，自动与我司已售公司比对并提示命中」；进度说明与开始确认框删去页数、间隔、预计耗时、断点续跑等技术描述，只保留「需要较长时间、可暂停/取消、下次从上次进度继续」。
+- 设置页：异常名单标题去掉 `regPeersonError`；说明改为面向业务的同步周期/频率描述；分组标题改为「同步节奏」，去掉「每页固定 10 条」「按 336 页算」等表述；电话模块去掉「复用现成 credit_phone 模块」提示；OCR 说明去掉内部脚本细节。
+- 任务中心：批量查询的 429/3303 技术提示改为普通业务提示「查询过于频繁可能被平台限制」。
+- 异常公司页与公司列表页：去掉页面上的平台域名，只保留「四库平台 / 河南省四库一平台」的业务称谓。
+
+### 涉及文件
+
+- `app/templates/admin/anomalies.html`
+- `app/templates/admin/settings.html`
+- `app/templates/admin/jobs.html`
+- `app/templates/admin/abnormal.html`
+- `app/templates/admin/companies.html`
+
+### 验证
+
+- Jinja 模板解析通过；
+- 全文检索确认页面中不再出现 `regPeersonError`、`平台每页固定`、`可断点续跑`、`hngcjs.hnjs.henan.gov.cn` 等来源路径/工作逻辑说明。
+
+---
+
+## 2026-12-30 公司列表：预警状态新增细分筛选
+
+### 现象
+
+公司列表「预警状态」下拉目前只有「有预警 / 安许到期预警 / 资质到期预警 / 紧急 / 已过期」，无法直接筛出「资质已过期」「安许已过期」「无资质」「无安许」「注册人员不足」等常见核查场景。
+
+### 方案
+
+- 前端 `#f-alarm` 下拉新增选项：
+  - `qual_expired` 资质已过期
+  - `safety_expired` 安许已过期
+  - `no_qual` 无资质
+  - `no_safety` 无安许
+  - `insufficient` 注册人员不足
+- 后端 `companies.filter_rows()` 对应增加筛选条件：
+  - 资质已过期：`qual_alert.level == 4` 或资质状态包含「已过期」；
+  - 安许已过期：`safety_alert.level == 4` 或安许证书状态包含「已过期」；
+  - 无资质：资质证书编号为空且资质项数为 0，并排除「待首次查询」「查询失败」等未取得可信结果的记录；
+  - 无安许：安许编号与安许有效期均为空，并排除未取得可信结果的记录；
+  - 注册人员不足：`personnel_sufficient == '不足'`、资质状态含「注册人员不足」或异常标注数 > 0；
+  - 保留原有 `any/alert/safety/qual/urgent/expired` 语义不变，页面 URL `?alarm=...` 可直接带入新值。
+
+### 涉及文件
+
+- `app/templates/admin/companies.html`：预警状态下拉新增 5 个选项。
+- `app/services/companies.py`：`filter_rows()` 新增 5 种预警状态过滤逻辑。
+
+### 验证
+
+- `py_compile` + Jinja 模板解析通过；
+- 用构造数据验证筛选结果：`safety_expired → [1]`、`qual_expired → [2]`、`no_qual → [3]`、`no_safety → [2,4]`、`insufficient → [4]`，待首次查询的空数据不会误入「无资质/无安许」；
+- 生效后部署到服务器并核对容器健康状态。
+
+---
+
+## 2026-12-30 公司列表：每页显示条数（10~500）改完自动恢复 50
+
+### 现象
+
+在「显示列设置」里把「每页显示条数（10 ~ 500）」改成任意数字（如 100、300）并保存后，列表仍按 50 条显示，刷新页面也恢复 50。
+
+### 原因
+
+- 保存接口 `/api/admin/settings/display` 本身已把 `admin_page_size` 正确写入设置；但公司列表前端 `S.ps`（每页条数）只认 `localStorage` 或默认 `'50'`，且只接受 `50/100/200/all` 四种值。
+- 每次请求列表都显式带上 `page_size=S.ps`（通常是 50），覆盖了服务端保存的 `admin_page_size`；「显示列设置」保存后也没有更新 `S.ps`、`localStorage` 和顶部「每页显示」下拉框，所以输入框再打开仍是旧值、列表又回到 50。
+
+### 方案
+
+- 新增 `normalizePs()`：支持 `10~500` 的整数和 `all/全部`。
+- 新增 `syncPsSelect()`：顶部「每页显示」下拉框遇到非预设值（如 300）时自动补一个同名选项并选中，不再被截回 50。
+- 页面首次加载若 `localStorage` 没有记录，不强行发 50，而是让后端按保存的 `admin_page_size` 返回，并同步回下拉框。
+- 「显示列设置」保存时校验 10~500 的整数；保存成功后同步更新 `S.pageSize`、`S.ps`、`localStorage` 和下拉框，再刷新第 1 页。
+
+### 涉及文件
+
+- `app/templates/admin/companies.html`：`normalizePs()`、`syncPsSelect()`、初始化/URL 参数/加载后同步/下拉框 onchange/显示列设置保存逻辑。
+
+### 验证
+
+- Jinja 模板解析通过；
+- 页面内联脚本通过 `node --check` 语法校验；
+- 逻辑核对：保存 300 后请求带 `page_size=300`，下拉框自动出现并选中 300；刷新后从 `localStorage=300` 恢复；清空本地记录时由后端 `admin_page_size` 决定并回显。
+
+---
+
+## 2026-12-30 任务详情：新日志刷新导致明细滚动条重置
+
+### 现象
+
+任务详情弹窗每 1.5 秒轮询刷新一次，只要产生新日志（或进度变化），用户拖动的「明细」表格滚动条就会跳回顶部，无法边看后面的明细边等任务继续跑；日志区也每次被强制拉到底部。
+
+### 原因
+
+`app/templates/admin/jobs.html` 的 `renderJobModal()` 每次轮询都用整段 HTML 覆盖 `m.body.innerHTML`，浏览器会重建弹窗内所有节点，`.table-wrap` 的 `scrollTop`、弹窗 `mbody` 的滚动位置以及日志滚动位置自然全部丢失。
+
+### 方案
+
+- 首次打开任务详情时只建一次骨架（进度、基本信息、参数、明细、日志容器），后续轮询不再整体替换 `m.body.innerHTML`。
+- 各区域按内容缓存比对，只在内容变化时更新：
+  - 进度/基本信息/参数：变化才更新；
+  - 明细：重绘 `.table-wrap` 前记录 `scrollTop/scrollLeft`，更新后恢复，用户拖动到哪里就停在哪里；
+  - 日志：更新文本前判断用户是否位于底部（距底部 ≤ 8px）：位于底部则自动跟随最新日志；用户向上翻看旧日志时保持原滚动位置，不再拉回底部。
+
+### 涉及文件
+
+- `app/templates/admin/jobs.html`：重写 `renderJobModal()` 为骨架 + 增量更新，并保留明细与日志滚动状态。
+
+### 验证
+
+- Jinja 模板解析通过；
+- 提取页面内联脚本用 `node --check` 校验通过；
+- 逻辑检查：轮询内容未变时不动 DOM；有新明细时恢复表格滚动位置；日志位于底部时跟随、向上翻看时保持位置。
+
+---
+
+## 2026-12-30 电话模块：空结果缓存提供关闭选项
+
+### 现象
+
+「无电话号码公司获取」任务连续多家返回「未查到电话」。排查日志与缓存发现：这些公司此前查询时写入过 `phones=[]` 的空结果缓存（设置里缓存有效期 30 天），后续任务 `refresh=false` 会直接命中空缓存，不再访问企查查/天眼查；清除登录态也不会清除缓存。
+
+### 方案
+
+- 设置里新增开关 `cache_empty_enabled`（管理端位置：电话查询模块 → 「缓存『未查到电话』的空结果」），默认开启，保持原有行为。
+- 关闭开关后：
+  - **不写**：`Engine._cache_put()` 不再写入无电话/未查到的空结果；
+  - **不读**：`Engine.lookup()` 遇到旧的 `phones=[]` 缓存直接视为未命中，强制重新访问网站，避免 30 天旧空缓存继续挡路；
+  - 有电话的成功缓存不受影响，仍按 `ttl_success_days` 生效。
+- `ttl_empty_days <= 0` 也等价于关闭空结果缓存，兼容直接填 0 的用法。
+- 配置通过 `build_module_config()` 写入 `credit_phone_config.json` 的 `cache.empty_enabled`，沿用已有配置内容热更新机制，无需重启服务。
+
+### 涉及文件
+
+- `app/db.py`：电话默认设置新增 `cache_empty_enabled: True`。
+- `app/services/phone.py`：生成模块配置时输出 `cache.empty_enabled`。
+- `app/vendor/credit_phone/config.py`：默认配置新增 `cache.empty_enabled: True`。
+- `app/vendor/credit_phone/engine.py`：新增 `_empty_cache_enabled()`；`lookup()` 忽略旧空缓存、`_cache_put()` 跳过写入空结果。
+- `app/templates/admin/settings.html`：电话设置页新增开关与说明，ttl 输入框标注仅开关开启时生效。
+- `README.md`：电话查询功能说明补充空结果缓存开关。
+
+### 验证
+
+- Python 语法编译 + Jinja 模板解析通过。
+- 离线单元测试通过：
+  - 开关开启：空结果写入缓存，下次查询命中缓存且不访问数据源；
+  - 开关关闭：新空结果不写入；手动注入的旧空缓存不命中，`lookup()` 会重新调用数据源并取到电话；
+  - `ttl_empty_days=0` 等价关闭；
+  - 关闭空缓存时，带电话的成功缓存仍正常命中。
+
+---
+
 ## 2026-12-30 电话模块：登录二维码裁切放大
 
 ### 现象

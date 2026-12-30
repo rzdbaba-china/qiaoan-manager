@@ -1,10 +1,13 @@
 {% extends "base.html" %}
 {% block title %}到期预警 · {{ app_name }}{% endblock %}
 {% block body %}
+<style>
+  #alert-stats .stat.active { border-color: var(--primary); background: #f0f7ff; box-shadow: 0 0 0 2px rgba(49, 110, 168, .18); }
+</style>
 <div class="page">
   <div class="page-head">
     <h1>安许 / 资质到期预警</h1>
-    <div class="sub">预警阈值：安许 {{ settings.alarm.safety_days|join(' / ') }} 天　｜　资质 {{ settings.alarm.qual_days|join(' / ') }} 天{% if not readonly %}　｜　在「系统设置 → 到期报警」中自定义{% endif %}</div>
+    <div class="sub">预警阈值：安许 {{ settings.alarm.safety_days|join(' / ') }} 天　｜　资质 {{ settings.alarm.qual_days|join(' / ') }} 天{% if not readonly %}　｜　在「系统设置 → 到期报警」中自定义{% endif %}　｜　点击上方预警分类可筛选下方列表</div>
   </div>
 
   <div class="stat-grid" id="alert-stats"></div>
@@ -13,6 +16,7 @@
     <div class="toolbar">
       <input type="search" id="kw" placeholder="搜索公司名称 / 信用代码 / 证书编号" style="width:300px">
       <button class="btn primary" id="btn-search">查询</button>
+      <span id="filter-tip" class="small muted"></span>
       {% if not readonly %}
       <span class="sep"></span>
       <a class="btn" id="btn-export" href="/api/admin/companies/export?alarm=any&format=xlsx">导出预警清单 Excel</a>
@@ -41,22 +45,27 @@
 {% block scripts %}
 <script>
 (function () {
-  async function load() {
-    var kw = document.getElementById('kw').value.trim();
+  var ALL_ITEMS = [];
+  var CUR_FILTER = 'all';
+  var FILTER_LABELS = {
+    all: '全部预警', safety: '安许预警', qual: '资质预警',
+    both: '安许与资质同时预警', urgent: '紧急（≤7天或已过期）', expired: '已过期'
+  };
+  function matchFilter(r, f) {
+    var sl = r.safety_alert ? r.safety_alert.level : 0, ql = r.qual_alert ? r.qual_alert.level : 0;
+    if (f === 'safety') return sl >= 1;
+    if (f === 'qual') return ql >= 1;
+    if (f === 'both') return sl >= 1 && ql >= 1;
+    if (f === 'urgent') return sl >= 3 || ql >= 3;
+    if (f === 'expired') return sl >= 4 || ql >= 4;
+    return true;
+  }
+  function renderTable() {
     var tb = document.getElementById('tb');
-    tb.innerHTML = '<tr><td colspan="12" class="empty">加载中…</td></tr>';
-    var d;
-    try { d = await QA.api('/api/admin/alerts?keyword=' + encodeURIComponent(kw)); }
-    catch (e) { tb.innerHTML = '<tr><td colspan="12" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
-    var items = d.items || [];
-    var safetyAlert = 0, qualAlert = 0, both = 0, urgent = 0, expired = 0;
+    var items = ALL_ITEMS.filter(function (r) { return matchFilter(r, CUR_FILTER); });
     var html = '';
     items.forEach(function (r) {
       var sl = r.safety_alert ? r.safety_alert.level : 0, ql = r.qual_alert ? r.qual_alert.level : 0;
-      if (sl >= 1) safetyAlert++; if (ql >= 1) qualAlert++;
-      if (sl >= 1 && ql >= 1) both++;
-      if (sl >= 3 || ql >= 3) urgent++;
-      if (sl >= 4 || ql >= 4) expired++;
       var cls = (sl >= 4 || ql >= 4) ? 'row-danger' : 'row-warn';
       html += '<tr class="' + cls + '">' +
         '<td><b>' + QA.esc(r.name || '—') + '</b>' + (r.vip ? ' <span class="pill purple">VIP</span>' : '') + '</td>' +
@@ -73,14 +82,50 @@
         '<td><span class="ellipsis" title="' + QA.esc(r.note || '') + '">' + QA.esc(r.note || '') + '</span></td>' +
         '</tr>';
     });
-    tb.innerHTML = html || '<tr><td colspan="12" class="empty">当前阈值范围内没有需要预警的公司</td></tr>';
-    document.getElementById('alert-stats').innerHTML =
-      '<div class="stat amber"><div class="num">' + items.length + '</div><div class="lbl">预警范围内公司数</div></div>' +
-      '<div class="stat amber"><div class="num">' + safetyAlert + '</div><div class="lbl">安许预警</div></div>' +
-      '<div class="stat orange"><div class="num">' + qualAlert + '</div><div class="lbl">资质预警</div></div>' +
-      '<div class="stat"><div class="num">' + both + '</div><div class="lbl">安许与资质同时预警</div></div>' +
-      '<div class="stat orange"><div class="num">' + urgent + '</div><div class="lbl">紧急（≤7天或已过期）</div></div>' +
-      '<div class="stat red"><div class="num">' + expired + '</div><div class="lbl">已过期</div></div>';
+    tb.innerHTML = html || '<tr><td colspan="12" class="empty">' + (CUR_FILTER === 'all' ? '当前阈值范围内没有需要预警的公司' : '当前筛选条件下没有公司') + '</td></tr>';
+    document.getElementById('filter-tip').textContent = '当前筛选：' + FILTER_LABELS[CUR_FILTER] + '（' + items.length + ' 家）';
+  }
+  function renderStats() {
+    var counts = { all: ALL_ITEMS.length, safety: 0, qual: 0, both: 0, urgent: 0, expired: 0 };
+    ALL_ITEMS.forEach(function (r) {
+      ['safety', 'qual', 'both', 'urgent', 'expired'].forEach(function (f) {
+        if (matchFilter(r, f)) counts[f]++;
+      });
+    });
+    var defs = [
+      ['all', '', '预警范围内公司数', ''],
+      ['safety', 'amber', '安许预警', ''],
+      ['qual', 'orange', '资质预警', ''],
+      ['both', '', '安许与资质同时预警', ''],
+      ['urgent', 'orange', '紧急（≤7天或已过期）', ''],
+      ['expired', 'red', '已过期', '']
+    ];
+    var box = document.getElementById('alert-stats');
+    box.innerHTML = defs.map(function (d) {
+      var f = d[0];
+      var active = CUR_FILTER === f ? ' active' : '';
+      return '<div class="stat ' + d[1] + active + '" data-filter="' + f + '" title="点击筛选下方列表">' +
+        '<div class="num">' + counts[f] + '</div><div class="lbl">' + d[2] + '</div></div>';
+    }).join('');
+    box.querySelectorAll('[data-filter]').forEach(function (el) {
+      el.onclick = function () {
+        var f = el.getAttribute('data-filter');
+        CUR_FILTER = (f === CUR_FILTER && f !== 'all') ? 'all' : f;
+        renderStats();
+        renderTable();
+      };
+    });
+  }
+  async function load() {
+    var kw = document.getElementById('kw').value.trim();
+    var tb = document.getElementById('tb');
+    tb.innerHTML = '<tr><td colspan="12" class="empty">加载中…</td></tr>';
+    var d;
+    try { d = await QA.api('/api/admin/alerts?keyword=' + encodeURIComponent(kw)); }
+    catch (e) { tb.innerHTML = '<tr><td colspan="12" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
+    ALL_ITEMS = d.items || [];
+    renderStats();
+    renderTable();
   }
   document.getElementById('btn-search').onclick = load;
   document.getElementById('kw').addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });

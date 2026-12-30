@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -61,7 +62,8 @@ def _ensure_import():
     if vendor not in sys.path:
         sys.path.insert(0, vendor)
     os.environ.setdefault("HN_CACHE_PATH", str(config.DATA_DIR / "hn_cache.sqlite"))
-    os.environ.setdefault("HN_REQUEST_INTERVAL", "1.0")
+    # 四库平台对高频请求会限流；0.6s 实测可稳定完成全栏目抓取（原 1.0s 偏保守）
+    os.environ.setdefault("HN_REQUEST_INTERVAL", "0.6")
     _IMPORTED = True
 
 
@@ -84,6 +86,21 @@ def _pick(r: dict, keys: tuple[str, ...]) -> str:
 
 def _base_row(seq: int, r: dict, used: set[str]) -> dict:
     return {"seq": seq, "extra": _extra(r, used)}
+
+
+def _id_card_value(r: dict) -> str:
+    """取平台返回的身份证号（平台可能脱敏，有完整 18 位则保留完整值）。"""
+    for k in ("idcard18", "idcard", "idCard", "sfzh", "zjhm", "idNo", "idno", "idcard15"):
+        v = r.get(k)
+        if v not in (None, "", [], {}):
+            return re.sub(r"\s+", "", str(v)).upper()
+    return ""
+
+
+def _with_id_extra(row: dict, r: dict) -> None:
+    row["id_card"] = _id_card_value(r)
+    if row["id_card"]:
+        row["extra"]["身份证号"] = row["id_card"]
 
 
 def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
@@ -148,12 +165,12 @@ def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
             continue
         if kind == "registered":
             code = str(r.get("specialtytypnum") or "").strip()
-            used = {"personname", "personName", "name", "gender", "xb", "specialtytypnum", "zczy",
+            used = {"personname", "personName", "name", "gender", "xb", "sex", "specialtytypnum", "zczy",
                     "stampnum", "ecertnum", "corpname", "corpName", "effectdate"}
             row = {
                 "seq": i,
                 "name": _pick(r, ("personname", "personName", "name", "xm")),
-                "gender": _pick(r, ("gender", "xb")),
+                "gender": _pick(r, ("gender", "xb", "sex")),
                 "cert_category": REG_TYPE_LABELS.get(code, code or "注册人员"),
                 "post": _pick(r, ("zczy",)).replace(",", "、").replace("，", "、"),
                 "title": "",
@@ -163,12 +180,13 @@ def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
                 "valid_until": _fmt_date(r.get("effectdate") or r.get("yxqjz") or r.get("validDate")),
             }
             row["extra"] = _extra(r, used)
+            _with_id_extra(row, r)
             out.append(row)
             continue
         if kind == "special_workers":
             used = {"xm", "personName", "name", "xb", "gender", "gwlb", "gzlb", "workType", "workTypeNum",
                     "zsbh", "certNum", "certnum", "bzdw", "corpName", "corpname", "szqy", "bzsj",
-                    "awardDate", "fzrq", "yxqjz", "effectdate", "yxq"}
+                    "awardDate", "fzrq", "fzsj", "yxqjz", "effectdate", "yxq"}
             row = {
                 "seq": i,
                 "name": _pick(r, ("xm", "personName", "name")),
@@ -178,10 +196,11 @@ def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
                 "title": "",
                 "cert_no": _pick(r, ("zsbh", "certNum", "certnum")),
                 "issuer": _pick(r, ("bzdw", "corpName", "corpname", "szqy")),
-                "issue_date": _fmt_date(_pick(r, ("bzsj", "awardDate", "fzrq"))),
+                "issue_date": _fmt_date(_pick(r, ("bzsj", "fzsj", "awardDate", "fzrq"))),
                 "valid_until": _fmt_date(_pick(r, ("yxqjz", "effectdate", "yxq"))),
             }
             row["extra"] = _extra(r, used)
+            _with_id_extra(row, r)
             out.append(row)
             continue
         if kind == "technical_workers":
@@ -200,6 +219,7 @@ def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
                 "valid_until": _fmt_date(_pick(r, ("yxqjz", "effectdate"))),
             }
             row["extra"] = _extra(r, used)
+            _with_id_extra(row, r)
             out.append(row)
             continue
         # 职称人员（titles）：平台字段名未固定，按候选键兼容提取
@@ -220,11 +240,12 @@ def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
             "valid_until": _fmt_date(_pick(r, ("yxqjz", "effectdate", "validDate"))),
         }
         row["extra"] = _extra(r, used)
+        _with_id_extra(row, r)
         out.append(row)
     return out
 
 
-def fetch_detail(cid: int, log_fn=None) -> dict:
+def fetch_detail(cid: int, log_fn=None, should_cancel=None) -> dict:
     """抓取一家公司的详尽信息并落库。返回 {ok, message, summary}。"""
     def log(msg: str):
         if log_fn:
@@ -250,7 +271,8 @@ def fetch_detail(cid: int, log_fn=None) -> dict:
     t0 = time.time()
     with _DETAIL_LOCK:
         try:
-            data = get_company(code, corpname=name or None, refresh=True, cache=False)
+            data = get_company(code, corpname=name or None, refresh=True, cache=False,
+                               should_cancel=should_cancel)
         except Exception as exc:  # noqa: BLE001
             log("详尽信息抓取失败：%s" % str(exc)[:150])
             return {"ok": False, "message": str(exc)[:200]}
@@ -299,7 +321,9 @@ def fetch_detail(cid: int, log_fn=None) -> dict:
         put("safety_cert_no", saf.get("cert_no") or "")
         put("safety_issue_date", saf.get("issue_date") or "")
         put("safety_valid_until", saf.get("valid_until") or "")
-        put("safety_status", saf.get("status") or "")
+        # 安许状态取平台页面原文；页面证书状态为空且无安许证书时显示「无」
+        saf_status = (saf.get("status") or "").strip() or ("无" if not (saf.get("cert_no") or "").strip() else "")
+        put("safety_status", saf_status)
         put("qual_cert_nos", "、".join(cert_nos))
         put("qual_issue_dates", "、".join(issue_dates))
         put("qual_valid_until", "、".join(valid_dates))
@@ -355,14 +379,15 @@ def get_detail(cid: int) -> Optional[dict]:
         except Exception:
             extra = {}
         d["extra"] = extra
+        d["id_card"] = str(extra.get("身份证号") or d.get("id_card") or "")
         if d.get("kind") == "three_types":
-            # 「其他部门证书」「身份证号」单独成列展示（身份证号只存脱敏形式），备注列只放其余说明
+            # 「其他部门证书」「身份证号」单独成列展示（身份证号只存平台返回值，可能为脱敏形式）
             d["other_dept_cert"] = str(extra.get("其他部门证书") or "")
-            d["id_card"] = str(extra.get("身份证号") or "")
-            rest = {k: v for k, v in extra.items() if k not in ("其他部门证书", "身份证号") and v not in (None, "")}
-            d["extra_text"] = "；".join(f"{k}:{v}" for k, v in rest.items())
+            exclude_keys = ("其他部门证书", "身份证号")
         else:
-            d["extra_text"] = "；".join(f"{k}:{v}" for k, v in extra.items() if v not in (None, ""))
+            exclude_keys = ("身份证号",)
+        rest = {k: v for k, v in extra.items() if k not in exclude_keys and v not in (None, "")}
+        d["extra_text"] = "；".join(f"{k}:{v}" for k, v in rest.items())
         persons.setdefault(d["kind"], []).append(d)
     data = None
     if det:
@@ -370,8 +395,10 @@ def get_detail(cid: int) -> Optional[dict]:
             data = json.loads(det["data_json"])
         except Exception:
             data = None
+    company = dict(comp)
+    company["safety_status"] = fields.safety_status_text(company)
     return {
-        "company": dict(comp),
+        "company": company,
         "fetched_at": det["fetched_at"] if det else "",
         "data": data,
         "persons": persons,

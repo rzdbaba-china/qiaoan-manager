@@ -329,18 +329,43 @@ def filter_rows(rows: list[dict], params: dict, today: Optional[date] = None) ->
         if alarm_f:
             s_level = int(r.get("safety_alert", {}).get("level", 0))
             q_level = int(r.get("qual_alert", {}).get("level", 0))
-            if alarm_f == "any" and max(s_level, q_level) < 1:
-                continue
-            if alarm_f == "alert" and max(s_level, q_level) < 1:
-                continue
-            if alarm_f == "safety" and s_level < 1:
-                continue
-            if alarm_f == "qual" and q_level < 1:
-                continue
-            if alarm_f == "urgent" and max(s_level, q_level) < 3:
-                continue
-            if alarm_f == "expired" and max(s_level, q_level) < 4:
-                continue
+            if alarm_f in ("any", "alert"):
+                if max(s_level, q_level) < 1:
+                    continue
+            elif alarm_f == "safety":
+                if s_level < 1:
+                    continue
+            elif alarm_f == "qual":
+                if q_level < 1:
+                    continue
+            elif alarm_f == "urgent":
+                if max(s_level, q_level) < 3:
+                    continue
+            elif alarm_f == "expired":
+                if max(s_level, q_level) < 4:
+                    continue
+            elif alarm_f == "qual_expired":
+                if q_level != 4 and "已过期" not in str(r.get("qual_status") or ""):
+                    continue
+            elif alarm_f == "safety_expired":
+                if s_level != 4 and "已过期" not in str(r.get("safety_status") or ""):
+                    continue
+            elif alarm_f == "no_qual":
+                has_qual = bool((r.get("qual_cert_nos") or "").strip()) or int(r.get("qual_count") or 0) > 0
+                if has_qual or (r.get("fetch_status") or "") in ("pending", "error"):
+                    continue
+            elif alarm_f == "no_safety":
+                has_safety = bool((r.get("safety_cert_no") or "").strip()) or bool((r.get("safety_valid_until") or "").strip())
+                if has_safety or (r.get("fetch_status") or "") in ("pending", "error"):
+                    continue
+            elif alarm_f == "insufficient":
+                insufficient = (
+                    str(r.get("personnel_sufficient") or "").strip() == "不足"
+                    or "注册人员不足" in str(r.get("qual_status") or "")
+                    or int(r.get("qual_abnormal_count") or 0) > 0
+                )
+                if not insufficient:
+                    continue
         if stale_days not in (None, "", "0", 0):
             try:
                 n = int(stale_days)

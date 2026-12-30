@@ -4,7 +4,7 @@
 <div class="page">
   <div class="page-head">
     <h1>异常注册人员名单比对</h1>
-    <div class="sub">来源：hngcjs.hnjs.henan.gov.cn/site/sysCms/regPeersonError（平台每页固定 10 条，全量约 330+ 页，可断点续跑）</div>
+    <div class="sub">平台公示的异常注册人员名单，自动与我司已售公司比对并提示命中</div>
   </div>
 
   <div class="stat-grid">
@@ -31,7 +31,7 @@
       {% if anomaly_stats.progress and anomaly_stats.progress.next_page %}
       上次进度：已抓取到第 {{ anomaly_stats.progress.next_page }} 页（共 {{ anomaly_stats.progress.total_pages or '?' }} 页）。点击「全量同步」将从断点继续。
       {% else %}
-      尚未开始或已完成。全量约 336 页，每页间隔默认 2.5 秒 + 抖动，每 40 页休息 45 秒，预计 30~50 分钟；中途可暂停/取消，下次从断点续跑。
+      尚未开始或已完成。同步需要较长时间，中途可暂停或取消，下次会从上次进度继续。
       {% endif %}
     </div>
     <div id="an-job" style="display:none;margin-top:12px;border-top:1px dashed var(--line);padding-top:12px">
@@ -247,7 +247,7 @@
   }
 
   document.getElementById('btn-sync-full').onclick = async function () {
-    var txt = '即将从平台全量拉取异常注册人员名单（每页 10 条、约 336 页、每页约需 3~4 秒 + 多次验证码，预计 30~50 分钟）。\n\n支持断点续跑：中途取消/失败后再次点击会从断点继续；任务运行时可暂停。\n\n确认开始？';
+    var txt = '即将同步平台异常注册人员名单，需要较长时间。\n\n中途可暂停或取消，下次会从上次进度继续。\n\n确认开始？';
     if (!(await QA.confirmBox(txt, '开始全量同步'))) return;
     try {
       var r = await QA.api('/api/admin/anomalies/sync', { method: 'POST', body: { mode: 'full', resume: true } });
@@ -278,7 +278,7 @@
   };
   document.getElementById('an-cancel').onclick = async function () {
     if (!curJob) return;
-    if (!(await QA.confirmBox('确定取消当前同步任务吗？已抓取的页会保留，下次从断点继续。'))) return;
+    if (!(await QA.confirmBox('确定取消当前同步任务吗？下次会从上次进度继续。'))) return;
     try { var r = await QA.api('/api/admin/jobs/' + curJob.id + '/cancel', { method: 'POST', body: {} }); QA.toast(r.message, 'success'); } catch (e) { QA.toast(e.message, 'error'); }
   };
 

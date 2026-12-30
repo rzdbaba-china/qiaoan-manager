@@ -16,10 +16,10 @@ FIELD_DEFS: list[tuple[str, str, str]] = [
     ("registered_capital_wan", "注册资本(万元)", "基本信息"),
     ("established", "成立日期", "基本信息"),
     ("safety_cert_no", "安许编号", "安全生产许可证"),
+    ("safety_status", "安许状态", "安全生产许可证"),
     ("safety_issue_date", "安许发证日期", "安全生产许可证"),
     ("safety_valid_until", "安许到期时间", "安全生产许可证"),
     ("safety_days_left", "安许剩余天数", "安全生产许可证"),
-    ("safety_status", "安许证书状态", "安全生产许可证"),
     ("qual_cert_nos", "资质证书编号", "资质"),
     ("qual_issue_dates", "资质发证日期", "资质"),
     ("qual_valid_until", "资质到期时间", "资质"),
@@ -55,25 +55,36 @@ FIELD_LABELS: dict[str, str] = {k: v["label"] for k, v in FIELDS.items()}
 
 # 客户端固定可见的重要信息（外加电话，电话允许复制）
 CLIENT_COLUMNS: list[str] = [
-    "name", "credit_code", "qual_cert_nos", "qual_valid_until",
-    "safety_cert_no", "safety_valid_until", "personnel_sufficient", "phone",
+    "name", "credit_code", "safety_cert_no", "safety_status", "safety_valid_until",
+    "qual_cert_nos", "qual_valid_until", "qual_status", "personnel_sufficient", "phone",
 ]
 
 # 接口只对客户端返回这些字段（白名单，服务端强制）
 CLIENT_WHITELIST: tuple[str, ...] = tuple(CLIENT_COLUMNS)
 
 ADMIN_DEFAULT_COLUMNS: list[str] = [
-    "credit_code", "name", "legal_rep", "safety_cert_no", "safety_valid_until",
+    "credit_code", "name", "legal_rep", "safety_cert_no", "safety_status", "safety_valid_until",
     "qual_cert_nos", "qual_valid_until", "qual_status", "personnel_sufficient",
     "phone", "fetched_at", "note", "vip",
 ]
+
+
+def safety_status_text(row: dict) -> str:
+    """安许状态只取网页原文；网页证书状态为空且查不到安许证书时显示「无」，不做日期推断。"""
+    raw = str(row.get("safety_status") or "").strip()
+    if raw:
+        return raw
+    status = str(row.get("fetch_status") or "").strip()
+    if status in ("ok", "partial") and not str(row.get("safety_cert_no") or "").strip():
+        return "无"
+    return ""
 
 # 人员分类（详尽信息，列按「四库信息模板」企业信息页样式整理）
 PERSON_KINDS: list[dict] = [
     {
         "key": "registered", "label": "注册人员",
         "columns": [
-            ("name", "姓名"), ("gender", "性别"), ("cert_category", "注册类型及等级"),
+            ("name", "姓名"), ("id_card", "身份证号"), ("gender", "性别"), ("cert_category", "注册类型及等级"),
             ("post", "注册专业"), ("cert_no", "执业印章号/注册号"), ("issuer", "注册单位"),
             ("valid_until", "有效期至"), ("extra", "其他"),
         ],
@@ -90,7 +101,7 @@ PERSON_KINDS: list[dict] = [
     {
         "key": "special_workers", "label": "特种工人",
         "columns": [
-            ("name", "姓名"), ("gender", "性别"), ("cert_category", "工种"),
+            ("name", "姓名"), ("id_card", "身份证号"), ("gender", "性别"), ("cert_category", "工种"),
             ("cert_no", "证书编号"), ("issue_date", "发证日期"), ("valid_until", "有效期至"),
             ("issuer", "发证单位"), ("extra", "其他"),
         ],
@@ -98,7 +109,7 @@ PERSON_KINDS: list[dict] = [
     {
         "key": "technical_workers", "label": "技术工人",
         "columns": [
-            ("name", "姓名"), ("gender", "性别"), ("cert_category", "工种"),
+            ("name", "姓名"), ("id_card", "身份证号"), ("gender", "性别"), ("cert_category", "工种"),
             ("cert_no", "证书编号"), ("issue_date", "发证日期"), ("issuer", "单位"),
             ("extra", "其他"),
         ],
@@ -106,7 +117,7 @@ PERSON_KINDS: list[dict] = [
     {
         "key": "titles", "label": "职称人员",
         "columns": [
-            ("name", "姓名"), ("gender", "性别"), ("cert_category", "职称类别"),
+            ("name", "姓名"), ("id_card", "身份证号"), ("gender", "性别"), ("cert_category", "职称类别"),
             ("title", "职称"), ("cert_no", "证书编号"), ("issue_date", "发证日期"),
             ("issuer", "发证单位"), ("extra", "其他"),
         ],
@@ -208,6 +219,7 @@ def decorate(row: dict, alarm: Optional[dict] = None, today: Optional[date] = No
     d["qual_days_left"] = q_days if q_days is not None else ""
     d["safety_alert"] = expiry_state(s_days, thresholds_s)
     d["qual_alert"] = expiry_state(q_days, thresholds_q)
+    d["safety_status"] = safety_status_text(d)
     d["fetch_status_label"] = FETCH_STATUS_LABELS.get(d.get("fetch_status") or "", d.get("fetch_status") or "")
     d["vip"] = 1 if d.get("vip") else 0
     d["is_vip"] = bool(d.get("vip"))

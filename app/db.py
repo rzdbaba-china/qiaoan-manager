@@ -234,11 +234,29 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "display": {
         # 管理端默认显示列（可在页面「显示列」里自定义）
         "admin_columns": [
-            "credit_code", "name", "legal_rep", "safety_cert_no", "safety_valid_until",
+            "credit_code", "name", "legal_rep", "safety_cert_no", "safety_status", "safety_valid_until",
             "qual_cert_nos", "qual_valid_until", "qual_status", "personnel_sufficient",
             "phone", "fetched_at", "note", "vip",
         ],
         "admin_page_size": 50,
+        # 客户端只读页面默认显示列（客户端同样可在页面「显示列」里自定义）
+        "client_columns": [
+            "credit_code", "name", "legal_rep", "safety_cert_no", "safety_status", "safety_valid_until",
+            "qual_cert_nos", "qual_valid_until", "qual_status", "personnel_sufficient",
+            "phone", "fetched_at", "note", "vip",
+        ],
+        "client_page_size": 50,
+    },
+    "cache": {
+        # 详尽信息缓存定期清理（删除过时的详尽信息缓存与平台查询缓存）
+        "auto_clean": True,
+        "mode": "daily",
+        "daily_time": "03:30",
+        "keep_days": 30,
+        "clean_detail": True,
+        "clean_platform": True,
+        "last_clean_at": "",
+        "last_clean_summary": "",
     },
     "alarm": {
         # 到期提前报警天数阈值（多档：越接近越红）
@@ -308,6 +326,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "load_balance": True,           # 双源轮询负载均衡 + 失败自动切换/熔断
         "headless": None,               # None=自动（Windows 有头，Linux 无头）
         "cache_ttl_success_days": 30,
+        "cache_empty_enabled": True,    # 是否缓存「未查到电话」的空结果（关闭后每次重新访问网站，旧空缓存也不命中）
         "cache_ttl_empty_days": 3,
         "qcc_min_interval": 8, "qcc_max_interval": 18,
         "qcc_long_pause_every": 20, "qcc_long_pause_seconds": [90, 240], "qcc_daily_limit": 300,
@@ -419,6 +438,23 @@ def init_db() -> None:
                 except Exception:
                     raw = {}
             merged = _deep_merge(DEFAULT_SETTINGS, raw)
+            # 一次性迁移：把新增的「安许状态」列补进已保存的显示列设置（只迁移一次，之后尊重用户自定义）
+            migrated = conn.execute("SELECT 1 FROM kv_store WHERE key='migration_safety_col_v1'").fetchone()
+            if not migrated:
+                disp = merged.get("display") or {}
+                for key, default_cols in (
+                    ("admin_columns", DEFAULT_SETTINGS["display"]["admin_columns"]),
+                    ("client_columns", DEFAULT_SETTINGS["display"]["client_columns"]),
+                ):
+                    cols = list(disp.get(key) or default_cols)
+                    if "safety_status" not in cols:
+                        if "safety_cert_no" in cols:
+                            cols.insert(cols.index("safety_cert_no") + 1, "safety_status")
+                        else:
+                            cols.append("safety_status")
+                    disp[key] = cols
+                merged["display"] = disp
+                conn.execute("INSERT OR REPLACE INTO kv_store(key, value) VALUES('migration_safety_col_v1','1')")
             conn.execute(
                 "INSERT INTO kv_store(key, value) VALUES('settings', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

@@ -10,6 +10,7 @@
   <div class="tabs" id="tabs">
     <button type="button" data-tab="alarm" class="active">到期报警</button>
     <button type="button" data-tab="schedule">定时查询</button>
+    <button type="button" data-tab="cache">缓存清理</button>
     <button type="button" data-tab="vip">VIP客户组</button>
     <button type="button" data-tab="anomaly">异常名单同步</button>
     <button type="button" data-tab="phone">电话模块 / 扫码登录</button>
@@ -111,6 +112,29 @@
     </div>
   </div>
 
+  <!-- ============ 缓存清理 ============ -->
+  <div class="tab-pane" data-pane="cache">
+    <div class="card">
+      <h2>详尽信息缓存清理</h2>
+      <div class="small muted mb8">详尽信息获取后会缓存在本机。可设置每天定时清理超过保留天数的缓存，避免缓存越积越多。清理只删除缓存的详尽信息与平台查询缓存，不删除公司记录和列表里的安许、资质等基本信息；清理后下次查看或获取该公司的详尽信息时会重新抓取。</div>
+      <div id="cache-stat" class="banner info mb8">
+        当前缓存：详尽信息 <b>{{ cache_stats.detail_companies }}</b> 家（人员记录 {{ cache_stats.detail_persons }} 条{% if cache_stats.detail_oldest %}，最早 {{ cache_stats.detail_oldest }}{% endif %}{% if cache_stats.detail_newest %}，最新 {{ cache_stats.detail_newest }}{% endif %}）；平台查询缓存 <b>{{ cache_stats.platform_entries }}</b> 条（{{ (cache_stats.platform_bytes / 1024)|round(0)|int }} KB{% if cache_stats.platform_oldest %}，最早 {{ cache_stats.platform_oldest }}{% endif %}）。
+      </div>
+      <div class="form-grid">
+        <div class="form-row check"><input type="checkbox" id="cache-auto" data-key="auto_clean" data-type="bool" {% if settings.cache.auto_clean %}checked{% endif %}><label for="cache-auto">启用每天定时清理过时缓存</label></div>
+        <div class="form-row"><label>每天执行时间（HH:MM）</label><input type="text" data-key="daily_time" data-type="str" value="{{ settings.cache.daily_time }}" placeholder="03:30"></div>
+        <div class="form-row"><label>保留天数（超过 N 天的缓存会被清理）</label><input type="number" data-key="keep_days" data-type="int" min="1" max="3650" value="{{ settings.cache.keep_days }}"><div class="desc">例如填 30：只清理超过 30 天未更新的缓存，最近 30 天的缓存保留</div></div>
+        <div class="form-row check"><input type="checkbox" id="cache-detail" data-key="clean_detail" data-type="bool" {% if settings.cache.clean_detail %}checked{% endif %}><label for="cache-detail">清理过时的详尽信息缓存（注册人员 / 三类人员 / 特种工人 / 技术工人 / 职称人员）</label></div>
+        <div class="form-row check"><input type="checkbox" id="cache-platform" data-key="clean_platform" data-type="bool" {% if settings.cache.clean_platform %}checked{% endif %}><label for="cache-platform">清理过时的平台查询缓存</label></div>
+      </div>
+      <div id="cache-last" class="small muted mt8">{% if settings.cache.last_clean_at %}上次清理：{{ settings.cache.last_clean_at }}{% if settings.cache.last_clean_summary %}（{{ settings.cache.last_clean_summary }}）{% endif %}{% else %}尚未执行过缓存清理{% endif %}</div>
+      <div class="toolbar mt12">
+        <button class="btn primary" data-save="cache">保存缓存清理设置</button>
+        <button class="btn blue" id="cache-clean-now" type="button">立即清理</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ============ VIP 客户组 ============ -->
   <div class="tab-pane" data-pane="vip">
     <div class="card">
@@ -137,8 +161,8 @@
   <!-- ============ 异常名单同步 ============ -->
   <div class="tab-pane" data-pane="anomaly">
     <div class="card">
-      <h2>regPeersonError 异常注册人员名单同步</h2>
-      <div class="small muted mb8">平台限制每页只能 10 条，全量约 336 页；每页请求间隔建议拉长（2~5 秒），并预留长休息与验证码重试，避免触发 429。</div>
+      <h2>异常注册人员名单同步</h2>
+      <div class="small muted mb8">在后台同步平台公示的异常注册人员名单，可按需要调整下方的同步周期与频率。</div>
       <div class="subhead">调度</div>
       <div class="form-grid">
         <div class="form-row check"><input type="checkbox" id="an-auto" data-key="auto_run" data-type="bool" {% if settings.anomaly.auto_run %}checked{% endif %}><label for="an-auto">启用自动同步（按下面周期自动创建同步任务）</label></div>
@@ -152,12 +176,12 @@
         <div class="form-row"><label>每天执行时间（HH:MM）</label><input type="text" data-key="daily_time" data-type="str" value="{{ settings.anomaly.daily_time }}"></div>
         <div class="form-row"><label>间隔小时数（interval 模式）</label><input type="number" data-key="interval_hours" data-type="int" value="{{ settings.anomaly.interval_hours }}"></div>
       </div>
-      <div class="subhead">抓取节奏（每页固定 10 条）</div>
+      <div class="subhead">同步节奏</div>
       <div class="form-grid">
         <div class="form-row"><label>每页请求间隔（秒）</label><input type="number" step="0.5" data-key="page_interval" data-type="float" value="{{ settings.anomaly.page_interval }}"></div>
         <div class="form-row"><label>每页随机抖动（秒）</label><input type="number" step="0.1" data-key="page_jitter" data-type="float" value="{{ settings.anomaly.page_jitter }}"></div>
         <div class="form-row"><label>单页请求超时（秒）</label><input type="number" data-key="page_timeout" data-type="int" value="{{ settings.anomaly.page_timeout }}"></div>
-        <div class="form-row"><label>每次任务最多抓取页数</label><input type="number" data-key="max_pages_per_run" data-type="int" value="{{ settings.anomaly.max_pages_per_run }}"><div class="desc">可分多轮分批跑完（断点续跑）。按 336 页算，设 100 则 4 轮</div></div>
+        <div class="form-row"><label>每次任务最多同步页数</label><input type="number" data-key="max_pages_per_run" data-type="int" value="{{ settings.anomaly.max_pages_per_run }}"><div class="desc">可分多轮分批完成</div></div>
         <div class="form-row"><label>每 N 页长休息一次（0=不休息）</label><input type="number" data-key="rest_every_pages" data-type="int" value="{{ settings.anomaly.rest_every_pages }}"></div>
         <div class="form-row"><label>长休息秒数</label><input type="number" data-key="rest_seconds" data-type="int" value="{{ settings.anomaly.rest_seconds }}"></div>
         <div class="form-row"><label>验证码最大尝试次数</label><input type="number" data-key="captcha_retries" data-type="int" value="{{ settings.anomaly.captcha_retries }}"></div>
@@ -178,7 +202,7 @@
   <!-- ============ 电话模块 ============ -->
   <div class="tab-pane" data-pane="phone">
     <div class="card">
-      <h2>电话查询模块（企查查 / 天眼查）<span class="hint">复用现成 credit_phone 模块，有节流与缓存</span></h2>
+      <h2>电话查询模块（企查查 / 天眼查）</h2>
       <div id="ph-alert" class="banner info" style="display:none"></div>
       <div class="subhead">数据源与策略</div>
       <div class="form-grid">
@@ -201,7 +225,8 @@
           </select>
         </div>
         <div class="form-row"><label>缓存有效期：查到电话（天）</label><input type="number" data-key="cache_ttl_success_days" data-type="int" value="{{ settings.phone.cache_ttl_success_days }}"></div>
-        <div class="form-row"><label>缓存有效期：未查到（天）</label><input type="number" data-key="cache_ttl_empty_days" data-type="int" value="{{ settings.phone.cache_ttl_empty_days }}"></div>
+        <div class="form-row check"><input type="checkbox" id="ph-cache-empty" data-key="cache_empty_enabled" data-type="bool" {% if settings.phone.cache_empty_enabled %}checked{% endif %}><label for="ph-cache-empty">缓存「未查到电话」的空结果（关闭后：不读也不写空缓存，每次重新访问网站）</label></div>
+        <div class="form-row"><label>缓存有效期：未查到（天，仅上方开启时生效）</label><input type="number" data-key="cache_ttl_empty_days" data-type="int" value="{{ settings.phone.cache_ttl_empty_days }}"><div class="desc">填 0 也等于关闭空结果缓存；关闭后旧的无电话缓存会立即失效，不再挡住重新查询</div></div>
       </div>
       <div class="subhead">节流与风控参数（单位：秒 / 家）</div>
       <div class="form-grid">
@@ -256,7 +281,7 @@
   <div class="tab-pane" data-pane="ocr">
     <div class="card">
       <h2>验证码识别（OCR）</h2>
-      <div class="small muted mb8">用于四库平台 / 异常名单的验证码。默认优先使用远程 OCR 服务（与油猴脚本同一套 ocr 服务），远程不可用时自动回退本地 ddddocr 识别。</div>
+      <div class="small muted mb8">用于识别平台验证码。默认优先使用远程 OCR 服务，远程不可用时自动回退本地识别。</div>
       <div class="form-grid">
         <div class="form-row">
           <label>识别模式</label>
@@ -352,6 +377,30 @@
     } catch (ex) { QA.toast(ex.message, 'error'); }
     btn.disabled = false;
   });
+
+  // ---------- 缓存清理 ----------
+  var cacheCleanBtn = document.getElementById('cache-clean-now');
+  if (cacheCleanBtn) cacheCleanBtn.onclick = async function () {
+    var pane = cacheCleanBtn.closest('.tab-pane');
+    var body = collectForm(pane, 'cache');
+    cacheCleanBtn.disabled = true;
+    try {
+      var d = await QA.api('/api/admin/cache/cleanup', { method: 'POST', body: body });
+      QA.toast(d.message || (d.ok ? '清理完成' : '清理失败'), d.ok ? 'success' : 'error', 5000);
+      if (d.stats) {
+        var s = d.stats;
+        var statEl = document.getElementById('cache-stat');
+        if (statEl) {
+          statEl.innerHTML = '当前缓存：详尽信息 <b>' + s.detail_companies + '</b> 家（人员记录 ' + s.detail_persons + ' 条' +
+            (s.detail_oldest ? '，最早 ' + QA.esc(s.detail_oldest) : '') + (s.detail_newest ? '，最新 ' + QA.esc(s.detail_newest) : '') + '）；平台查询缓存 <b>' +
+            s.platform_entries + '</b> 条（' + Math.round((s.platform_bytes || 0) / 1024) + ' KB' + (s.platform_oldest ? '，最早 ' + QA.esc(s.platform_oldest) : '') + '）。';
+        }
+      }
+      var lastEl = document.getElementById('cache-last');
+      if (lastEl && d.summary) lastEl.textContent = '上次清理：刚刚（' + d.summary + '）';
+    } catch (ex) { QA.toast(ex.message, 'error'); }
+    cacheCleanBtn.disabled = false;
+  };
 
   // ---------- 电话状态 / 扫码登录 ----------
   var loginPoll = null;
