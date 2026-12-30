@@ -11,32 +11,48 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.text.InputType;
-import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.HttpAuthHandler;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
-import android.webkit.WebChromeClient.FileChooserParams;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 侨安业务管理系统安卓客户端（WebView 封装）。
  *
  * 特点：
  *  - 服务器地址保存在本机 SharedPreferences，首次启动/菜单可修改，不写死部署环境；
- *  - 复用网页端登录态与 Cookie，手机浏览器关闭时也能保持登录；
- *  - 支持附件归档的 <input type=file> 文件选择；
+ *  - 登录走原生 HTTP 请求，拿到会话 Cookie 后写入 CookieManager，避免安卓 WebView
+ *    对 fetch 响应 Set-Cookie 处理不一致导致的“登录成功但接口未授权”问题；
+ *  - 支持 HTTP 身份验证弹窗（兼容反代额外认证）；
+ *  - 复用 Cookie 保持登录态；
+ *  - 支持附件归档的 input type=file 文件选择；
  *  - 支持 Excel / zip 备份等文件下载（带上网页登录 Cookie 交给系统 DownloadManager）。
  */
 public class MainActivity extends Activity {
@@ -44,6 +60,20 @@ public class MainActivity extends Activity {
     private static final String PREFS = "qiaoan_prefs";
     private static final String KEY_SERVER = "server_url";
     private static final String DEFAULT_SERVER = "http://192.168.50.138:8692";
+
+    private static final String BIND_LOGIN_JS =
+            "(function(){" +
+            "if(window.__qaNativeBound)return;" +
+            "var f=document.getElementById('login-form');if(!f)return;" +
+            "var nf=f.cloneNode(true);f.parentNode.replaceChild(nf,f);" +
+            "window.__qaNativeBound=true;" +
+            "window.__qaNativeResult=function(ok,msg){if(ok)return;var e=document.getElementById('login-err');var b=document.getElementById('login-btn');if(e)e.textContent=msg||'登录失败';if(b){b.disabled=false;b.textContent='登 录';}};" +
+            "nf.addEventListener('submit',function(e){e.preventDefault();" +
+            "var u=document.getElementById('username').value.trim();var p=document.getElementById('password').value;" +
+            "var e2=document.getElementById('login-err');var b=document.getElementById('login-btn');" +
+            "if(e2)e2.textContent='';if(b){b.disabled=true;b.textContent='登录中…';}" +
+            "if(window.QiaoanAndroid&&window.QiaoanAndroid.login){window.QiaoanAndroid.login(u,p);}else{if(e2)e2.textContent='客户端登录组件不可用';if(b){b.disabled=false;b.textContent='登 录';}}" +
+            "},false);})();";
 
     private WebView webView;
     private ProgressBar progress;
@@ -70,16 +100,53 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " QiaoanAndroid/2.2");
+        s.setUserAgentString(s.getUserAgentString() + " QiaoanAndroid/2.2.1");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(webView, true);
 
+        webView.addJavascriptInterface(new NativeBridge(), "QiaoanAndroid");
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return handleUrl(url);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                CookieManager.getInstance().flush();
+                if (url != null) {
+                    String path = Uri.parse(url).getPath();
+                    if (path != null && path.startsWith("/login")) {
+                        view.evaluateJavascript(BIND_LOGIN_JS, null);
+                    }
+                }
+            }
+
+            @Override
+            public void onReceivedHttpAuthRequest(WebView view, final HttpAuthHandler handler,
+                                                  String host, String realm) {
+                final EditText user = new EditText(MainActivity.this);
+                user.setHint("用户名");
+                final EditText pass = new EditText(MainActivity.this);
+                pass.setHint("密码");
+                pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                LinearLayout box = new LinearLayout(MainActivity.this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                int pad = (int) (16 * getResources().getDisplayMetrics().density);
+                box.setPadding(pad, pad / 2, pad, 0);
+                box.addView(user);
+                box.addView(pass);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("服务器要求身份验证")
+                        .setMessage(host + (realm != null && !realm.isEmpty() ? "\n" + realm : ""))
+                        .setView(box)
+                        .setPositiveButton("确定", (d, w) -> handler.proceed(
+                                user.getText().toString(), pass.getText().toString()))
+                        .setNegativeButton("取消", (d, w) -> handler.cancel())
+                        .show();
             }
         });
 
@@ -177,6 +244,30 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private static String normalizeServerUrl(String raw) {
+        String u = raw == null ? "" : raw.trim();
+        if (u.isEmpty()) return DEFAULT_SERVER;
+        if (!u.startsWith("http://") && !u.startsWith("https://")) {
+            String low = u.toLowerCase();
+            boolean local = low.startsWith("localhost")
+                    || low.startsWith("127.")
+                    || low.startsWith("192.168.")
+                    || low.startsWith("10.")
+                    || low.startsWith("172.")
+                    || low.startsWith("[::1]");
+            u = (local ? "http://" : "https://") + u;
+        }
+        try {
+            Uri p = Uri.parse(u);
+            if (p.getScheme() != null && p.getHost() != null) {
+                String port = p.getPort() > 0 ? ":" + p.getPort() : "";
+                u = p.getScheme() + "://" + p.getHost() + port;
+            }
+        } catch (Exception ignored) { }
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        return u;
+    }
+
     private void showServerDialog(boolean firstRun) {
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         final EditText input = new EditText(this);
@@ -197,11 +288,7 @@ public class MainActivity extends Activity {
                 .setMessage(R.string.server_tip)
                 .setView(wrap)
                 .setPositiveButton(R.string.ok, (d, w) -> {
-                    String u = input.getText().toString().trim();
-                    if (!u.startsWith("http://") && !u.startsWith("https://")) {
-                        u = "http://" + u;
-                    }
-                    while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+                    String u = normalizeServerUrl(input.getText().toString());
                     serverUrl = u;
                     sp.edit().putString(KEY_SERVER, u).apply();
                     webView.loadUrl(u);
@@ -212,6 +299,146 @@ public class MainActivity extends Activity {
         dialog.show();
         if (firstRun) {
             dialog.setCancelable(false);
+        }
+    }
+
+    private class NativeBridge {
+        @JavascriptInterface
+        public void login(final String username, final String password) {
+            runOnUiThread(() -> doNativeLogin(username, password));
+        }
+    }
+
+    private void doNativeLogin(final String username, final String password) {
+        final String baseUrl = serverUrl;
+        final String ua = webView.getSettings().getUserAgentString();
+        new Thread(() -> {
+            boolean ok = false;
+            String err = null;
+            String redirect = "/";
+            java.util.ArrayList<String> cookies = new java.util.ArrayList<>();
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(baseUrl + "/api/login");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(25000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("User-Agent", ua);
+                String payload = "{\"username\":" + jsonQuote(username)
+                        + ",\"password\":" + jsonQuote(password) + "}";
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload.getBytes(StandardCharsets.UTF_8));
+                }
+                int code = conn.getResponseCode();
+                InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+                String body = readAll(is);
+                if (code == 200) {
+                    boolean hasSession = false;
+                    Map<String, List<String>> hs = conn.getHeaderFields();
+                    if (hs != null) {
+                        for (Map.Entry<String, List<String>> en : hs.entrySet()) {
+                            if (en.getKey() != null && en.getKey().equalsIgnoreCase("Set-Cookie")
+                                    && en.getValue() != null) {
+                                for (String cookie : en.getValue()) {
+                                    if (cookie == null) continue;
+                                    cookies.add(cookie);
+                                    if (cookie.toLowerCase().startsWith("qa_session=")) hasSession = true;
+                                }
+                            }
+                        }
+                    }
+                    if (hasSession) {
+                        String r = extractJsonString(body, "redirect");
+                        if (r != null && !r.isEmpty()) redirect = r;
+                        ok = true;
+                    } else {
+                        err = "登录成功但未收到会话 Cookie（请检查反向代理是否透传 Set-Cookie）";
+                    }
+                } else {
+                    String msg = extractJsonString(body, "message");
+                    if (msg == null || msg.isEmpty()) msg = extractJsonString(body, "detail");
+                    if (msg == null || msg.isEmpty()) msg = "登录失败（HTTP " + code + "）";
+                    if (code == 401) msg = msg + "（HTTP 401）";
+                    err = msg;
+                }
+            } catch (Exception ex) {
+                err = "网络或证书错误：" + ex.getClass().getSimpleName()
+                        + (ex.getMessage() != null ? " - " + ex.getMessage() : "");
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            final boolean fok = ok;
+            final String ferr = err;
+            final String fred = redirect;
+            final java.util.ArrayList<String> fCookies = cookies;
+            runOnUiThread(() -> {
+                for (String c : fCookies) {
+                    CookieManager.getInstance().setCookie(baseUrl, c);
+                }
+                CookieManager.getInstance().flush();
+                if (fok) {
+                    if (fred.startsWith("http://") || fred.startsWith("https://")) {
+                        webView.loadUrl(fred);
+                    } else {
+                        webView.loadUrl(baseUrl + (fred.startsWith("/") ? fred : "/" + fred));
+                    }
+                } else {
+                    webView.evaluateJavascript(
+                            "window.__qaNativeResult && window.__qaNativeResult(false,"
+                                    + jsonQuote(ferr) + ")", null);
+                }
+            });
+        }).start();
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        if (is == null) return "";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            return sb.toString();
+        }
+    }
+
+    private static String jsonQuote(String s) {
+        if (s == null) return "\"\"";
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        return sb.append("\"").toString();
+    }
+
+    private static String extractJsonString(String json, String key) {
+        if (json == null) return null;
+        try {
+            Pattern p = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            Matcher m = p.matcher(json);
+            if (!m.find()) return null;
+            String raw = m.group(1);
+            return raw.replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+                    .replace("\\n", "\n")
+                    .replace("\\r", "")
+                    .replace("\\t", "\t")
+                    .replace("\\/", "/");
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -268,6 +495,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (webView != null) {
+            CookieManager.getInstance().flush();
             webView.stopLoading();
             webView.setWebChromeClient(null);
             webView.setWebViewClient(null);

@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-30 2.2.1：安卓客户端登录修复（原生登录写 Cookie / 反代 HTTPS 支持 / 规范服务器地址）
+
+### 现象
+- 用户安装 2.2.0 APK 后，通过反向代理地址 `https://guanli.rzdbaba.cc.cd:2000/` 登录，账号密码正确但显示 `unauthorized`。
+- 排查：手机 Edge 浏览器通过同一反代登录成功；服务器登录审计没有收到来自 App UA（`QiaoanAndroid/2.2`）的 `/api/login` 请求；直接探测反代 `/login` 与 `/api/login` 正常返回登录页和应用错误信息，说明反代链路本身可达，问题集中在 WebView 登录/cookie 处理与地址输入。
+
+### 方案与改动
+- `android/app/src/main/java/com/qiaoan/manager/MainActivity.java`
+  - 登录页注入原生登录桥：`onPageFinished` 在 `/login` 页面替换表单监听，提交时调用 `QiaoanAndroid.login(username, password)`；App 侧用 `HttpURLConnection` 原生 POST `/api/login`（携带 UA、JSON 请求体），读取响应头 `Set-Cookie`，在 UI 线程调用 `CookieManager.setCookie` + `flush`，再加载服务端返回的 `redirect` 地址（无则 `/`）。登录失败时把服务端消息或 HTTP 状态/异常回显到登录页错误区，方便定位反代或证书问题。
+  - 新增 `onReceivedHttpAuthRequest` 弹窗，支持反代额外配置的 HTTP Basic Auth。
+  - `onPageFinished` / `onDestroy` 调用 `CookieManager.flush()` 持久化登录态。
+  - 服务器地址规范：未带协议时，内网/本机地址默认补 `http://`，公网域名默认补 `https://`；粘贴完整 `/login` 等路径时自动归一化为 `scheme://host:port`，去掉末尾斜杠。
+  - UA 更新为 `QiaoanAndroid/2.2.1`；版本号 `versionCode 2 / versionName 2.2.1`。
+- 同步更新 `android/README.md`。
+
+### 验证
+- 本地无 Android SDK，推送 GitHub 后由 `.github/workflows/android.yml` 云端构建 APK，Actions 构建成功后下载新 APK 到项目目录并交付。
+- 代码侧保留原生登录回显：若反代返回 401/证书错误/未透传 Set-Cookie，页面会直接显示具体原因。
+
+---
+
 ## 2026-12-30 2.2.0：运营增强 13 项（人员证书预警 / 处置闭环 / 附件归档 / 异步导出 / 失败重试 / 全局搜索 / 移动端 / 安卓客户端 / 路由与迁移版本化）
 
 ### 背景
