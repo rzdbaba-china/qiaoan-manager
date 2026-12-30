@@ -4,12 +4,187 @@
 
 ---
 
+## 2026-12-30 2.1.0：长期运转加固（导出整个系统 / 自动回归检查 / 单机稳定性 / 部署验收）
+
+### 背景
+
+针对长期运转评估中的风险项做对应改进：外部平台依赖不处理；单机单进程做运维级加固；补齐发布前自动检查与核心回归测试；新增「整个系统 Excel 导出」；安全边界按用户意见不做针对性改造；源码版本管理由助手按工程惯例处理；运维监控能力增强以建议形式提出。
+
+### 方案
+
+1. **导出整个系统（管理端）**
+   - `app/services/export.py` 新增 `system_xlsx_bytes()`，生成多工作表 Excel：
+     - 导出说明、公司列表（全部字段含安许/资质到期时间与剩余天数）、异常公司、资质资格、注册人员、三类人员、特种工人、技术工人、职称人员、异常注册人员（含命中公司、VIP、处理状态）、任务记录、系统设置（token/密码/cookie 等敏感字段自动替换为 `***`）、备份记录。
+   - `app/main.py` 新增 `GET /api/admin/export-all`（仅管理端，客户端 403），返回带时间戳文件名的 xlsx 并写审计日志。
+   - `app/templates/admin/backup.html` 新增「导出整个系统（Excel 业务数据）」卡片与按钮，并说明该文件用于查看/分析/存档，完整恢复仍使用 zip 完整备份包。
+
+2. **单机单进程稳定性加固**
+   - `app/db.py` 新增 `quick_check()`（健康探活用）与 `maintenance()`：执行 `PRAGMA integrity_check`、`PRAGMA optimize`、`PRAGMA wal_checkpoint(TRUNCATE)`，返回完整性结果与主库/WAL 大小。
+   - `app/services/scheduler.py` 每日自动执行一次数据库维护并记录到 `scheduler_runs`；新增调度器心跳 `status()`（启动时间、最近一次 tick 时间）。
+   - `app/services/jobs.py` 新增 `shutdown_gracefully()`：服务停止时给运行中/排队任务发取消信号并最多等待 8 秒；未能结束的标记为已取消并说明可重新发起；自动补全任务未处理完的公司重新放回 `detail_queue`；线程结束后清理 `_THREADS` 引用。
+   - `app/main.py` 的 lifespan 停机阶段调用 `shutdown_gracefully()`；`/healthz` 增加 `db_ok`、`scheduler_started`、`scheduler_last_tick`，数据库异常时返回 503，便于外部监控识别假活。
+   - `docker-compose.yml` 增加 `init: true`（回收 Chromium 子进程）、`stop_grace_period: 20s`（配合优雅停机）、`logging` json-file 限制（单文件 10MB × 3）防止日志无限增长。
+   - `deploy.py`：发布前自动执行 `release_check.py`，失败即中止；部署后轮询等待容器 `healthy` 且 `/healthz` 返回 `ok`（最多约 80 秒），不通过则打印最近容器日志并失败退出；不再在控制台打印服务器 `.env` 密码内容。
+
+3. **发布前自动检查与核心回归测试**
+   - 新增 `tests/test_core.py`（标准库 unittest，独立临时 `QA_DATA_DIR`）覆盖：数据库探活与维护、各模块显示列默认/隔离/校验、整个系统 Excel 导出（工作表、到期字段、敏感设置脱敏）、完整备份 zip 可读性。
+   - 新增 `release_check.py`：Python 编译检查 + 全部 Jinja 模板解析 + 公共 JS 与模板内联 JS 语法检查（有 node 时） + 核心单元测试；可单独运行，也已接入 `deploy.py`。
+   - `app/config.py` VERSION 2.0.1 → 2.1.0。
+
+### 涉及文件
+
+- `app/services/export.py`（新增 `system_xlsx_bytes`）
+- `app/main.py`（`/api/admin/export-all`、healthz 增强、优雅停机）
+- `app/db.py`（`quick_check`、`maintenance`）
+- `app/services/scheduler.py`（每日数据库维护、调度心跳）
+- `app/services/jobs.py`（`shutdown_gracefully`、线程引用清理）
+- `app/templates/admin/backup.html`
+- `docker-compose.yml`
+- `deploy.py`、`release_check.py`（新增）、`tests/test_core.py`（新增）
+- `app/config.py`、`CHANGELOG.md`
+
+### 验证
+
+- `python release_check.py` 全项通过：Python 编译、Jinja 解析、公共/内联 JS 语法、4 项 unittest 全部 OK。
+- 本地临时服务验证：`/healthz` 返回 version 2.1.0 且包含 `db_ok`/`scheduler_started`；管理端 `GET /api/admin/export-all` 返回 200、xlsx 类型与带时间戳下载文件名；资料备份页出现导出入口；客户端访问该接口返回 403。
+
+---
+
+## 2026-12-30 2.0.1：全局列表居中、公司列表列宽自适应、导出强制含到期信息、各模块显示列自定义
+
+### 现象与需求
+
+1. 上一版只给公司列表 `#tbl` 加了居中样式，到期预警、异常人员名单、异常公司、任务中心、仪表盘、系统设置、资料备份等模块的列表仍左对齐。
+2. 公司列表在默认 14 列等场景下出现列宽失衡：短列被撑宽、长文本列（公司名称/资质编号/备注/操作按钮）容易把表格撑得很宽或挤压其它列，需要列宽自适应。
+3. 导出公司列表 / 到期预警清单时，导出列跟随自定义显示列；用户隐藏安许到期时间、资质到期时间等列后，导出文件会缺失到期信息，需要导出始终包含到期时间相关信息。
+4. 显示列自定义此前只有公司列表支持，到期预警、异常人员名单、异常公司、任务中心都是固定表头，无法按用户需求增减列。
+
+### 方案
+
+1. **全局列表文字居中**
+   - `app/static/app.css` 将公共 `.data` 表格的 `table.data th, table.data td` 的 `text-align` 从 `left` 改为 `center`，覆盖全站所有使用 `.data` 的列表及详情弹窗内表格（公司列表、到期预警、异常人员名单、异常公司、任务中心、仪表盘、系统设置、资料备份等）。
+   - 删除 `companies.html` 中仅作用于公司列表的页面级居中样式，统一由全局 CSS 控制。
+
+2. **公司列表列宽自适应**
+   - 公司列表表格增加 `company-table` 类，单独设置 `table-layout: auto; width: 100%`。
+   - `#tbl.company-table` 的表头/单元格允许自动换行（`white-space: normal; word-break: break-word; overflow-wrap: anywhere`），按列设置合理的最小宽度（名称/信用代码 150px、资质编号 120px、电话 115px 等），第一列复选框固定 34px，操作列限制在 150~240px 且按钮自动折行；列内 `.ellipsis` 不再强制单行溢出，改为完整换行展示。
+   - `companies.html` 渲染表头/单元格时附带 `data-col="字段名"`，配合 CSS 按列类型分配宽度；该样式只作用于公司列表，不影响异常公司等其它也使用 `#tbl` 的页面。
+
+3. **导出始终包含到期信息**
+   - `/api/admin/companies/export` 在解析导出列（无论是前端传入 `columns` 还是取用户保存的显示列）后，强制补齐：`safety_valid_until`（安许到期时间）、`safety_days_left`（安许剩余天数）、`qual_valid_until`（资质到期时间）、`qual_days_left`（资质剩余天数），再去重追加到导出末尾。
+   - 该接口同时承担公司列表导出、到期预警清单导出（`alarm=any`）以及 CSV/Excel 两种格式，因此这些导出均不再缺失到期时间信息。
+   - 异常人员名单导出本身已固定包含「有效期至」，单公司详尽信息 Excel 概况/资质/人员分表已包含各到期/有效期字段，保持不变。
+
+4. **各模块显示列自定义**
+   - 新增 `app/columns.py` 统一定义各模块可选列、默认列与分组：
+     - 到期预警：原 12 列 + 可选「安许状态」共 13 列；
+     - 异常人员名单：9 列（姓名、注册类型、注册单位、注册专业、执业印章号、标注原因、有效期至、我司已售公司、命中状态；操作列固定显示）；
+     - 异常公司：7 列（统一社会信用代码、公司名称、备注、纳入异常时间、异常说明、最近尝试时间、最近错误；勾选框与操作列固定）；
+     - 任务中心：8 列（#、类型、标题、状态、进度、成功/失败、创建时间、开始/结束；操作列固定）。
+   - `app/db.py` 的 `DEFAULT_SETTINGS.display` 新增对应配置键：`alerts_admin_columns`、`alerts_client_columns`、`anomalies_admin_columns`、`anomalies_client_columns`、`abnormal_admin_columns`、`jobs_admin_columns`；老数据库启动时通过 `_deep_merge` 自动补齐，无需迁移。
+   - `/api/account/columns` 扩展支持 `module` 参数（缺省仍为 `companies`）：管理端与客户端分别保存到各自角色的配置键；`alerts`/`anomalies` 同时允许管理员和客户端自定义，`abnormal`/`jobs` 仅管理端可改，客户端调用返回 403；保存前按模块白名单校验并保持固定顺序，至少保留一列。
+   - `app/static/app.js` 新增通用 `QA.openColumnSettings()` 弹窗，供到期预警、异常人员名单、异常公司、任务中心复用；支持分组勾选、全选/清空、保存后即时重绘当前列表。
+   - `main.py` 页面路由把 `column_meta`（当前角色已选列 + 全部可选列）传给模板；四个模板改为动态渲染表头与行，工具栏新增「显示列设置」按钮，保存后页面即时生效，刷新后仍按账号角色持久化。
+   - 系统设置保存 `display` 分区时同步校验各模块列配置，过滤非法字段并回退默认列。
+
+### 涉及文件
+
+- `app/columns.py`（新增）
+- `app/db.py`
+- `app/main.py`
+- `app/static/app.css`
+- `app/static/app.js`
+- `app/templates/admin/companies.html`
+- `app/templates/admin/alerts.html`
+- `app/templates/admin/anomalies.html`
+- `app/templates/admin/abnormal.html`
+- `app/templates/admin/jobs.html`
+- `app/config.py`（VERSION 2.0.0 → 2.0.1，用于刷新静态资源缓存）
+- `CHANGELOG.md`
+
+### 验证
+
+- `py_compile app/columns.py app/db.py app/main.py app/services/export.py` 通过；Jinja 模板解析（companies/alerts/anomalies/abnormal/jobs）通过；`node --check app/static/app.js` 与模板内联脚本检查全部通过。
+- 离线临时库验证：新配置键默认存在；`alerts` 客户端保存列只影响客户端、不影响管理端默认；非法字段被过滤、全非法时拒绝保存；保存后写入 SQLite 可正常读回。
+- 本地临时服务（uvicorn，临时 `QA_DATA_DIR`）接口验证：
+  - 管理端五个页面（公司列表/到期预警/异常人员名单/异常公司/任务中心）均返回 200，工具栏均含「显示列设置」按钮，除公司列表外均注入 `column_meta`；
+  - 自定义公司显示列仅保留 `credit_code` 后，导出 CSV 表头仍包含「安许到期时间、安许剩余天数、资质到期时间、资质剩余天数」；
+  - 管理员保存到期预警列 `["credit_code","note"]` 后，页面 `column_meta` 变为该两列；客户端到期预警仍保持默认 12 列，互不影响；
+  - 客户端保存异常人员名单列成功；客户端尝试保存任务中心列返回 403。
+
+---
+
+## 2026-12-30 2.0：详尽信息后台自动补全（预取复用/会话复用）与公司列表文字居中
+
+### 现象与需求
+
+- 1.x 中「获取详细信息」需要单独发起并等待 13~25 秒/家；希望按 2.0 方案改进：普通公司刷新保持轻量，仅对「详情为空 / 详情过期」的公司在新录入或刷新后自动排队生成详细信息，并复用刷新阶段的会话/验证码和已抓到的详情页/资质数据，减少重复请求；每家详情只抓一次，之后查看秒开。
+- 公司列表文字需要居中显示。
+
+### 方案
+
+1. **预取数据暂存（detail_prefetch）**
+   - `hngcjs.HnFetcher.fetch()` 在原有摘要抓取（详情页、安许、资质）后，把详情页基本信息（含安许证书、考勤率）、资质原始行、当前会话 Cookie 与验证码令牌状态随记录返回为 `_prefetch`，并补了详情页考勤率解析与注册资本数值规范化，保证复用预取数据时基本信息字段与供应商解析结果一致。
+   - `jobs._run_refresh()` 成功（ok/partial）后把 `_prefetch` 存入 `detail_prefetch` 表（`detail_auto.save_prefetch`）；单条超 2MB 不入库。
+2. **后台自动补全队列（detail_queue）**
+   - 新增 `app/services/detail_auto.py`：
+     - `maybe_queue_after_refresh()`：仅对非异常、刷新成功，且详情为空或 `detail_fetched_at` 超过 `stale_days` 的公司入队；支持每天自动排队上限；同公司不重复入队。
+     - `dispatch()`：调度器每 15 秒检查一次，在无同类详情任务运行时按批（默认 10 家）创建 `kind=detail` 任务，标题「自动补全详尽信息（N 家）」，管理端可在任务中心查看进度、暂停/取消。
+     - `stats()`：设置页显示待制作队列、今日已自动排队、暂存预取数量。
+     - 服务重启/同类任务冲突导致自动任务未执行时，把未处理公司放回队列，避免丢失补全机会。
+   - 新增表 `detail_queue`、`detail_prefetch`（`db.py` 的 SCHEMA 中 `CREATE TABLE IF NOT EXISTS`，老库启动自动建表）。
+   - `db.DEFAULT_SETTINGS` 新增 `detail_auto`：`enabled=True`、`stale_days=30`、`batch_size=10`、`daily_limit=0`；系统设置新增「详尽信息」标签页与保存校验；`/api/admin/settings` 支持该分区。
+   - 缓存清理（`cache_cleanup.cleanup`）：清理超过 48 小时的 `detail_prefetch` 预取数据；设置页缓存统计补充预取条数。
+3. **会话与重复请求复用（vendor/hnjz_company）**
+   - `get_company(..., prefetched=...)` 接收预取数据并传给 `HnClient.get_company`：
+     - 若带 `basic` 则直接使用刷新阶段解析的企业详情页基本信息，跳过重复的 `/company/enterpriseDetail` 请求；
+     - 若带 `qual_rows` 且刷新时资质抓取成功，直接复用资质列表，跳过重复的 `/companyTab/compQualificationList` 请求；
+     - 注入刷新阶段保存的 Cookie 与 `token_ready`；若验证码会话超出 20 分钟或服务端返回 3303，原客户端会自动重新过码，不影响正确性。
+   - `detail.fetch_detail()` 抓取前读取 `detail_prefetch`（仅复用 24 小时内数据；Cookie/令牌超过 20 分钟剥离），落库成功后删除该公司的预取与队列项。
+   - 当后台自动补全任务正在运行时，手动发起详情请求会被拦截并提示等待或由管理员到任务中心暂停/取消（单公司详情弹窗遇到自动任务时不再误轮询自动任务）。
+4. **公司列表文字居中**
+   - `companies.html` 增加 `#tbl th, #tbl td { text-align: center; }`，公司列表表头与表体文字全部居中（管理端/客户端共用）。
+5. **版本号**
+   - `config.VERSION` 由 `1.0.0` 升至 `2.0.0`。
+
+### 涉及文件
+
+- `app/services/detail_auto.py`（新增）
+- `app/services/hngcjs.py`
+- `app/services/detail.py`
+- `app/services/jobs.py`
+- `app/services/scheduler.py`
+- `app/services/cache_cleanup.py`
+- `app/db.py`
+- `app/main.py`
+- `app/vendor/hnjz_company/__init__.py`
+- `app/vendor/hnjz_company/client.py`
+- `app/templates/admin/settings.html`
+- `app/templates/admin/companies.html`
+- `app/config.py`
+- `CHANGELOG.md`
+
+### 验证
+
+- `py_compile` 全部相关文件通过；Jinja 模板解析与 `node --check` 内联脚本检查通过。
+- 离线临时库验证：
+  - 新表 `detail_queue/detail_prefetch` 自动创建；
+  - 详情为空、详情超过 45 天的公司入队成功；详情 5 天内、异常公司、重复入队均被拒绝；
+  - `detail_prefetch` 存取正常；缓存清理删除超过 48 小时的预取数据；
+  - `HnFetcher._parse_detail` 可正确解析考勤率「85%」「90%」。
+- 部署到线上（`192.168.50.138:8692`，healthy，版本 2.0.0）后实测：
+  - 单家刷新 `示例代码A` 6.0s，生成 `detail_prefetch`（30KB，26 条资质、2 个 Cookie、token_ready=true）；随后手动获取详情 9.9s 成功（注册 18、三类 13、特种 5），预取记录已自动清除，无 3303 重试日志；
+  - 新公司 `示例代码B` 刷新 8.0s 后入队（原因「详情为空」），调度器自动创建任务 #74「自动补全详尽信息（1 家）」，6.7s 完成并落库，队列与预取均已清除；
+  - 系统设置页出现「详尽信息」标签与队列统计；公司列表页面包含居中样式。
+
+---
+
 ## 2026-12-30 详尽信息缓存清理、安许状态列、自定义显示列、批量获取详尽信息
 
 ### 需求与现象
 
 1. **缓存清理**：详尽信息获取后会缓存过时的注册/三类/特种/技术/职称人员数据，需要提供定期清理过时缓存的选项。
-2. **安许状态列**：公司列表缺少安许状态列。例如 `91410100MA9LTNT91E` 应显示「无」，`91411402MADCFLNFXX` 应显示「有效」；只展示网页原文，不按有效期推断或补全。
+2. **安许状态列**：公司列表缺少安许状态列。例如 `示例代码A` 应显示「无」，`示例代码C` 应显示「有效」；只展示网页原文，不按有效期推断或补全。
 3. **自定义显示列**：公司列表需要提供自定义显示列选项（管理端与客户端只读列表都要可用）。
 4. **批量获取详尽信息**：原「获取详尽信息」只允许单选，需要支持勾选多家公司批量制作。
 
@@ -59,7 +234,7 @@
 - Jinja 模板解析通过；`node --check` 检查 `companies.html` / `settings.html` 内联脚本通过；
 - 离线临时库验证：新默认显示列含 `safety_status`；空状态无安许证书显示「无」、有效显示「有效」；缓存清理只删除超过保留天数的 1 家旧详尽信息与 1 条人员记录，保留新缓存；
 - 已部署到线上（`192.168.50.138:8692`，容器 healthy）并验证：
-  - 列表接口管理端/客户端列均包含 `safety_status`；`91410100MA9LTNT91E` 显示「无」，`91411402MADCFLNFXX` 显示「有效」；详情弹窗同值；
+  - 列表接口管理端/客户端列均包含 `safety_status`；`示例代码A` 显示「无」，`示例代码C` 显示「有效」；详情弹窗同值；
   - 系统设置页出现「缓存清理」标签、当前缓存统计与「立即清理」按钮，`POST /api/admin/cache/cleanup` 返回成功且未误删 22 家近期详尽信息；
   - 客户端 `POST /api/account/columns` 保存成功且不影响管理端显示列；
   - 批量接口实测 `POST /api/admin/companies/detail-batch` 勾选 2 家公司（任务 #67），约 30s 完成，成功 2 失败 0，两家详情均已更新落库。
@@ -99,7 +274,7 @@
 
 ### 现象
 
-查看 `91411729MA9LAN5879`（商丘窦葛建筑工程有限公司）的详尽信息时，所有人员都没有完整 18 位身份证号；其中注册人员、特种工人连脱敏身份证号也没有显示，疑似存在遗漏。
+查看 `示例代码D`（示例公司）的详尽信息时，所有人员都没有完整 18 位身份证号；其中注册人员、特种工人连脱敏身份证号也没有显示，疑似存在遗漏。
 
 ### 排查结论
 
@@ -132,7 +307,7 @@
 
 - `detail.py`、`fields.py` 通过 `py_compile`，详情模板通过 Jinja 解析；
 - 离线构造注册/特种人员记录验证：`idcard18`/`sfzh` 均正确进入 `id_card` 与 extra，原有 `certnum` 等其他字段不丢；
-- 部署后对 `91411729MA9LAN5879` 存量数据执行回填，核对三类 13、注册 31、特种 5 人均展示脱敏身份证号；平台原始返回确认无完整号码。
+- 部署后对 `示例代码D` 存量数据执行回填，核对三类 13、注册 31、特种 5 人均展示脱敏身份证号；平台原始返回确认无完整号码。
 
 ---
 

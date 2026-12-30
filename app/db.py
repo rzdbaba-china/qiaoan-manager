@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
-from . import config
+from . import config, columns as column_defs
 
 _INIT_LOCK = threading.Lock()
 _initialized = False
@@ -102,6 +103,18 @@ CREATE TABLE IF NOT EXISTS company_persons (
   fetched_at TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_persons_company ON company_persons(company_id, kind);
+
+CREATE TABLE IF NOT EXISTS detail_queue (
+  company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+  added_at TEXT DEFAULT '',
+  reason TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS detail_prefetch (
+  company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+  created_at TEXT DEFAULT '',
+  payload_json TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS anomaly_records (
   id TEXT PRIMARY KEY,
@@ -246,6 +259,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
             "phone", "fetched_at", "note", "vip",
         ],
         "client_page_size": 50,
+        # 其他列表模块的自定义显示列（管理端 / 客户端分别保存）
+        "alerts_admin_columns": column_defs.default_columns("alerts"),
+        "alerts_client_columns": column_defs.default_columns("alerts"),
+        "anomalies_admin_columns": column_defs.default_columns("anomalies"),
+        "anomalies_client_columns": column_defs.default_columns("anomalies"),
+        "abnormal_admin_columns": column_defs.default_columns("abnormal"),
+        "jobs_admin_columns": column_defs.default_columns("jobs"),
     },
     "cache": {
         # 详尽信息缓存定期清理（删除过时的详尽信息缓存与平台查询缓存）
@@ -292,6 +312,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "auto_slowdown": True,          # 触发限流后自动放慢请求间隔
         "slowdown_factor": 1.5,         # 每次放慢倍率
         "max_interval_seconds": 20,     # 放慢后的间隔上限（秒）
+    },
+    "detail_auto": {
+        # 刷新公司信息后，后台自动为「详情为空 / 详情过期」的公司排队生成详尽信息
+        "enabled": True,
+        "stale_days": 30,               # 详情超过 N 天视为过期；0=仅在详情为空时自动生成
+        "batch_size": 10,               # 每个自动任务最多处理家数（分批执行，可在任务中心暂停/取消）
+        "daily_limit": 0,               # 每天最多自动排队家数（0=不限）
     },
     "anomaly": {
         # 异常注册人员名单（regPeersonError）同步
@@ -496,6 +523,46 @@ def update_section(section: str, values: dict) -> dict:
     cur[section] = _deep_merge(cur.get(section, {}), values)
     save_settings(cur)
     return cur
+
+
+def quick_check() -> tuple[bool, str]:
+    """供健康检查使用的轻量数据库探活。"""
+    try:
+        with get_db() as conn:
+            conn.execute("SELECT 1 FROM companies LIMIT 1").fetchone()
+        return True, ""
+    except Exception as exc:  # noqa: BLE001
+        return False, "%s: %s" % (type(exc).__name__, str(exc)[:150])
+
+
+def maintenance() -> dict:
+    """单机 SQLite 日常维护：完整性检查 + 查询优化 + WAL 截断回收。
+    返回 {ok, integrity, db_bytes, wal_bytes, message}。"""
+    out = {"ok": False, "integrity": "", "db_bytes": 0, "wal_bytes": 0, "message": ""}
+    try:
+        con = sqlite3.connect(str(config.DB_PATH), timeout=30)
+        try:
+            row = con.execute("PRAGMA integrity_check").fetchone()
+            out["integrity"] = str(row[0] if row else "")
+            con.execute("PRAGMA optimize")
+            con.commit()
+            try:
+                con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            except Exception:
+                pass
+        finally:
+            con.close()
+        for key, p in (("db_bytes", config.DB_PATH), ("wal_bytes", str(config.DB_PATH) + "-wal")):
+            try:
+                out[key] = os.path.getsize(p) if os.path.exists(p) else 0
+            except Exception:
+                out[key] = 0
+        out["ok"] = out["integrity"] in ("ok", "")
+        out["message"] = "数据库完整性 %s；主库 %.1f MB，WAL %.1f MB" % (
+            out["integrity"] or "未知", out["db_bytes"] / 1048576.0, out["wal_bytes"] / 1048576.0)
+    except Exception as exc:  # noqa: BLE001
+        out["message"] = "数据库维护失败：%s: %s" % (type(exc).__name__, str(exc)[:150])
+    return out
 
 
 def kv_get(key: str, default: Any = None) -> Any:

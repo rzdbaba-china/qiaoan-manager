@@ -215,6 +215,15 @@ def _run_job(job_id: int) -> None:
     kind = job["kind"]
     lock = _kind_lock(kind)
     if not lock.acquire(blocking=False):
+        # 自动补全任务若因同类任务冲突未能启动，把本批公司放回队列，等下一次调度再执行
+        if kind == "detail":
+            try:
+                from . import detail_auto
+                p = json.loads(job.get("params_json") or "{}")
+                if p.get("auto"):
+                    detail_auto.requeue_ids(p.get("company_ids") or [], "等待同类任务结束后重新排队")
+            except Exception:
+                pass
         _set_job(job_id, status="failed", message="同类型任务正在运行，请稍后再试", finished_at=config.now_str())
         return
     try:
@@ -246,6 +255,8 @@ def _run_job(job_id: int) -> None:
             lock.release()
         except Exception:
             pass
+        with _LOCK:
+            _THREADS.pop(job_id, None)
 
 
 def _finish_cancelled(job_id: int) -> None:
@@ -288,7 +299,7 @@ def _daily_bump(day: str) -> int:
 
 
 def _run_refresh(job_id: int, params: dict) -> None:
-    from . import companies
+    from . import companies, detail_auto
     from .hngcjs import make_fetcher
 
     settings = db.get_settings()
@@ -387,8 +398,16 @@ def _run_refresh(job_id: int, params: dict) -> None:
         _set_job(job_id, current="%s %s" % (code, label))
         started = time.monotonic()
         rec = fetcher.fetch(code)
+        prefetch = rec.pop("_prefetch", None)
         status = rec.get("status") or "error"
         applied = companies.apply_fetch_result(cid, rec)
+        # 2.0：暂存详情页/资质/会话预取数据，并按需加入后台自动补全队列（只处理详情为空或过期的公司）
+        if prefetch and status in ("ok", "partial"):
+            try:
+                detail_auto.save_prefetch(cid, prefetch)
+                detail_auto.maybe_queue_after_refresh(cid, status)
+            except Exception:
+                pass
 
         if status == "error":
             fail_n += 1
@@ -648,14 +667,87 @@ def _run_check_login(job_id: int, params: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 优雅停机：请求停止运行中的任务并等待片刻，避免容器重建时任务状态悬空
+# ---------------------------------------------------------------------------
+def shutdown_gracefully(timeout: float = 8.0) -> dict:
+    with db.get_db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, kind, params_json, status FROM jobs WHERE status IN ('running','queued')").fetchall()]
+        if not rows:
+            return {"ok": True, "cancelled": 0, "requeued": 0}
+        conn.execute("UPDATE jobs SET cancel_requested=1, pause_requested=0 WHERE status IN ('running','queued')")
+    ids = {int(r["id"]) for r in rows}
+    with _LOCK:
+        threads = [(jid, t) for jid, t in _THREADS.items() if jid in ids]
+    deadline = time.monotonic() + max(0.5, float(timeout or 8.0))
+    for _, t in threads:
+        if t.is_alive():
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                break
+            t.join(remain)
+    pending_detail: list[tuple[list[int], str]] = []
+    now_s = config.now_str()
+    with db.get_db() as conn:
+        for r in rows:
+            jid = int(r["id"])
+            cur = conn.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+            st = (cur["status"] if cur else "") or ""
+            if st in ("running", "queued", "paused"):
+                conn.execute(
+                    "UPDATE jobs SET status='cancelled', cancel_requested=0, pause_requested=0, current='', "
+                    "message=?, finished_at=? WHERE id=?",
+                    ("服务停止，任务已取消（可重新发起）", now_s, jid),
+                )
+            if r.get("kind") == "detail":
+                try:
+                    p = json.loads(r.get("params_json") or "{}")
+                    if p.get("auto"):
+                        pending = [int(x["ref"][3:]) for x in conn.execute(
+                            "SELECT ref FROM job_items WHERE job_id=? AND status='pending'", (jid,)).fetchall()
+                            if str(x["ref"]).startswith("id:")]
+                        if pending:
+                            pending_detail.append((pending, "服务停止后重新排队"))
+                except Exception:
+                    pass
+    requeued = 0
+    if pending_detail:
+        try:
+            from . import detail_auto
+            for pending, reason in pending_detail:
+                requeued += int(detail_auto.requeue_ids(pending, reason) or 0)
+        except Exception:
+            pass
+    return {"ok": True, "cancelled": len(rows), "requeued": requeued}
+
+
+# ---------------------------------------------------------------------------
 # 启动恢复：上次服务停止时未完成的任务标记为中断
 # ---------------------------------------------------------------------------
 def recover_interrupted_jobs() -> int:
     with db.get_db() as conn:
-        rows = conn.execute("SELECT id, kind FROM jobs WHERE status IN ('running','queued')").fetchall()
+        rows = conn.execute("SELECT id, kind, params_json FROM jobs WHERE status IN ('running','queued')").fetchall()
         for r in rows:
             conn.execute("UPDATE jobs SET status='failed', message='服务重启导致任务中断，可重新发起', finished_at=? WHERE id=?",
                          (config.now_str(), r["id"]))
+            # 自动补全任务被重启打断：把尚未处理的项放回队列，避免丢失补全机会
+            if r["kind"] == "detail":
+                try:
+                    p = json.loads(r["params_json"] or "{}")
+                    if p.get("auto"):
+                        pending = [int(x["ref"][3:]) for x in conn.execute(
+                            "SELECT ref FROM job_items WHERE job_id=? AND status='pending'", (r["id"],)).fetchall()
+                            if str(x["ref"]).startswith("id:")]
+                        if pending:
+                            now_s = config.now_str()
+                            for cid in pending:
+                                conn.execute(
+                                    "INSERT OR IGNORE INTO detail_queue(company_id, added_at, reason) "
+                                    "SELECT id, ?, ? FROM companies WHERE id=? AND COALESCE(is_abnormal,0)=0",
+                                    (now_s, "服务重启后重新排队", cid),
+                                )
+                except Exception:
+                    pass
         if rows:
             conn.execute("DELETE FROM job_logs WHERE job_id NOT IN (SELECT id FROM jobs)")
         return len(rows)

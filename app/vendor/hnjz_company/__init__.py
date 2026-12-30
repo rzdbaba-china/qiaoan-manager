@@ -85,6 +85,7 @@ def get_company(
     cache_path: str | None = None,
     cache_ttl_hours: float | None = None,
     should_cancel=None,
+    prefetched: dict | None = None,
 ) -> dict:
     """按统一社会信用代码查询一家企业的全部公示信息。
 
@@ -118,7 +119,7 @@ def get_company(
         if should_cancel is not None:
             client.should_cancel = should_cancel
         try:
-            data = client.get_company(corpcode, corpname, raw=raw)
+            data = client.get_company(corpcode, corpname, raw=raw, prefetched=prefetched)
         finally:
             client.should_cancel = old_cancel
     if store is not None:

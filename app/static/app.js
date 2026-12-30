@@ -219,6 +219,59 @@
     return html;
   }
 
+  function openColumnSettings(opts) {
+    opts = opts || {};
+    var all = opts.allColumns || [];
+    if (!all.length) { toast('暂无可配置的列', 'warn'); return; }
+    var cur = {};
+    (opts.columns || []).forEach(function (c) { cur[c.key || c] = true; });
+    var groups = {}, order = [];
+    all.forEach(function (c) {
+      var g = c.group || '其他';
+      if (!groups[g]) { groups[g] = []; order.push(g); }
+      groups[g].push(c);
+    });
+    var hint = opts.hint || '勾选列表中要显示的列（顺序固定）；保存后只影响当前账号角色的该模块列表。';
+    var html = '<div class="small muted mb8">' + esc(hint) + '</div>';
+    order.forEach(function (g) {
+      html += '<div class="group-title">' + esc(g) + '</div><div class="checks">';
+      groups[g].forEach(function (c) {
+        html += '<label><input type="checkbox" class="col-chk" value="' + esc(c.key) + '"' +
+          (cur[c.key] ? ' checked' : '') + '> ' + esc(c.label) + '</label>';
+      });
+      html += '</div>';
+    });
+    var m = modal({
+      title: opts.title || '显示列设置', size: 'mid', body: html,
+      footer: '<button class="btn" data-act="all">全选</button><button class="btn" data-act="none">清空</button>' +
+        '<button class="btn" data-act="cancel">取消</button><button class="btn primary" data-act="ok">保存</button>'
+    });
+    m.foot.querySelector('[data-act=cancel]').onclick = m.close;
+    m.foot.querySelector('[data-act=all]').onclick = function () {
+      m.body.querySelectorAll('.col-chk').forEach(function (c) { c.checked = true; });
+    };
+    m.foot.querySelector('[data-act=none]').onclick = function () {
+      m.body.querySelectorAll('.col-chk').forEach(function (c) { c.checked = false; });
+    };
+    m.foot.querySelector('[data-act=ok]').onclick = async function () {
+      var chosen = {};
+      m.body.querySelectorAll('.col-chk:checked').forEach(function (c) { chosen[c.value] = true; });
+      var ordered = all.map(function (c) { return c.key; }).filter(function (k) { return chosen[k]; });
+      if (!ordered.length) { toast('至少保留一列', 'warn'); return; }
+      try {
+        var r = await api('/api/account/columns', {
+          method: 'POST', body: { module: opts.module, columns: ordered }
+        });
+        var savedKeys = (r && r.columns) || ordered;
+        var saved = all.filter(function (c) { return savedKeys.indexOf(c.key) >= 0; })
+          .map(function (c) { return { key: c.key, label: c.label, group: c.group }; });
+        toast((r && r.message) || '显示列已保存', 'success');
+        m.close();
+        if (opts.onSave) opts.onSave(saved);
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  }
+
   async function openChangePassword() {
     var m = modal({
       title: '修改登录密码', size: 'mid-narrow',
@@ -246,6 +299,7 @@
   window.QA = {
     esc: esc, api: api, toast: toast, modal: modal, confirmBox: confirmBox, fmtTime: fmtTime, cell: cell,
     alertPill: alertPill, copyText: copyText, pollJob: pollJob, progressHtml: progressHtml,
+    openColumnSettings: openColumnSettings,
     openChangePassword: openChangePassword, logout: logout,
     STATUS_MAP: STATUS_MAP, JOB_STATUS_MAP: JOB_STATUS_MAP
   };

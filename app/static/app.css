@@ -94,10 +94,36 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; color: var(-
 /* ---------- 表格 ---------- */
 .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 table.data { border-collapse: collapse; width: 100%; font-size: 13px; }
-table.data th, table.data td { border-bottom: 1px solid #edf1f5; padding: 7px 9px; text-align: left; vertical-align: middle; white-space: nowrap; }
+table.data th, table.data td { border-bottom: 1px solid #edf1f5; padding: 7px 9px; text-align: center; vertical-align: middle; white-space: nowrap; }
 table.data thead th { background: #f0f4f9; color: #334155; font-weight: 700; position: sticky; top: 0; z-index: 2; border-bottom: 1px solid #d9e2ec; }
 table.data tbody tr:hover { background: #f8fbff; }
 table.data td.wrap { white-space: normal; min-width: 200px; max-width: 360px; word-break: break-all; }
+/* 公司列表：按内容与可用宽度自适应列宽，长文本换行，操作列按钮自动折行 */
+#tbl { table-layout: auto; width: 100%; }
+#tbl.company-table th, #tbl.company-table td {
+  text-align: center;
+  vertical-align: middle;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  padding: 8px 7px;
+  min-width: 74px;
+  max-width: 220px;
+}
+#tbl.company-table td .ellipsis { max-width: 100%; white-space: normal; overflow: visible; text-overflow: clip; display: inline; word-break: break-word; }
+#tbl.company-table th:first-child, #tbl.company-table td:first-child { min-width: 34px; width: 34px; max-width: 34px; padding: 8px 4px; }
+#tbl.company-table th:last-child, #tbl.company-table td:last-child { min-width: 150px; max-width: 240px; white-space: normal; }
+#tbl.company-table td:last-child .btn { margin: 2px 1px; }
+#tbl.company-table th[data-col="name"], #tbl.company-table td[data-col="name"] { min-width: 150px; }
+#tbl.company-table th[data-col="credit_code"], #tbl.company-table td[data-col="credit_code"] { min-width: 150px; }
+#tbl.company-table th[data-col="legal_rep"], #tbl.company-table td[data-col="legal_rep"] { min-width: 82px; }
+#tbl.company-table th[data-col="safety_cert_no"], #tbl.company-table td[data-col="safety_cert_no"] { min-width: 110px; }
+#tbl.company-table th[data-col="qual_cert_nos"], #tbl.company-table td[data-col="qual_cert_nos"] { min-width: 120px; }
+#tbl.company-table th[data-col="phone"], #tbl.company-table td[data-col="phone"] { min-width: 115px; }
+#tbl.company-table th[data-col="address"], #tbl.company-table td[data-col="address"] { min-width: 150px; }
+#tbl.company-table th[data-col="note"], #tbl.company-table td[data-col="note"] { min-width: 120px; }
+#tbl.company-table th[data-col="last_error"], #tbl.company-table td[data-col="last_error"] { min-width: 130px; }
 table.data tr.row-danger td { background: #fff7f5; }
 table.data tr.row-warn td { background: #fffdf3; }
 .ellipsis { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }

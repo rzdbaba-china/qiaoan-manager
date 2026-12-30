@@ -27,6 +27,13 @@ def _parse_dt(s: str):
     return None
 
 
+def _parse_ts(v):
+    try:
+        return datetime.fromtimestamp(float(v))
+    except Exception:
+        return None
+
+
 def stats() -> dict:
     """返回当前缓存统计，供设置页展示。"""
     from .. import db
@@ -42,6 +49,11 @@ def stats() -> dict:
             out["detail_newest"] = r["mx"] or ""
             r2 = conn.execute("SELECT COUNT(*) c FROM company_persons").fetchone()
             out["detail_persons"] = int(r2["c"] or 0)
+            try:
+                r3 = conn.execute("SELECT COUNT(*) c FROM detail_prefetch").fetchone()
+                out["prefetch_entries"] = int(r3["c"] or 0)
+            except Exception:
+                out["prefetch_entries"] = 0
     except Exception:
         pass
     path = _hn_cache_path()
@@ -77,9 +89,16 @@ def cleanup(keep_days: int = 30, clean_detail: bool = True, clean_platform: bool
     detail_companies = 0
     detail_persons = 0
     platform_entries = 0
+    prefetch_entries = 0
     if clean_detail:
         try:
             with db.get_db() as conn:
+                pref_cutoff = _fmt(now - timedelta(hours=48))
+                try:
+                    cur = conn.execute("DELETE FROM detail_prefetch WHERE created_at < ?", (pref_cutoff,))
+                    prefetch_entries = int(cur.rowcount or 0)
+                except Exception:
+                    prefetch_entries = 0
                 ids = [int(r["company_id"]) for r in conn.execute(
                     "SELECT company_id FROM company_details WHERE COALESCE(fetched_at,'')<>'' AND fetched_at < ?",
                     (cutoff_str,)).fetchall()]
@@ -109,9 +128,12 @@ def cleanup(keep_days: int = 30, clean_detail: bool = True, clean_platform: bool
     parts = []
     if clean_detail:
         parts.append("清理过时详尽信息 %d 家（人员记录 %d 条）" % (detail_companies, detail_persons))
+        if prefetch_entries:
+            parts.append("清理过期预取数据 %d 条" % prefetch_entries)
     if clean_platform:
         parts.append("清理平台查询缓存 %d 条" % platform_entries)
     summary = "；".join(parts) + "（保留最近 %d 天）" % keep_days
     return {"ok": True, "message": "缓存清理完成：" + summary, "summary": summary,
             "detail_companies": detail_companies, "detail_persons": detail_persons,
-            "platform_entries": platform_entries, "keep_days": keep_days, "cutoff": cutoff_str}
+            "platform_entries": platform_entries, "prefetch_entries": prefetch_entries,
+            "keep_days": keep_days, "cutoff": cutoff_str}

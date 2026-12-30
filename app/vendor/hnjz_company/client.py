@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -617,20 +618,45 @@ class HnClient:
             out.append(item)
         return {"total": int(j.get("total") or 0), "rows": out}
 
-    def get_company(self, corpcode: str, corpname: str | None = None, raw: bool = False) -> dict:
-        """抓取并返回一家企业的详尽信息。"""
+    def get_company(self, corpcode: str, corpname: str | None = None, raw: bool = False,
+                    prefetched: dict | None = None) -> dict:
+        """抓取并返回一家企业的详尽信息。
+
+        prefetched（2.0 可选）：由公司刷新阶段预取的详情页 basic、资质行、会话 Cookie/令牌；
+        提供后会跳过重复的详情页/资质列表请求，并在令牌未过期时省去重新过验证码。
+        """
         corpcode = (corpcode or "").strip()
         if not corpcode:
             raise HnError("corpcode 不能为空")
         self._check_cancel()
+        pre = prefetched or {}
 
         with self._lock:
+            # 2.0：复用刷新阶段保存的会话与预取数据（若 Cookie/令牌过期，后续接口会收到 3303 自动重新过码）
+            if pre.get("cookies"):
+                try:
+                    from requests.utils import cookiejar_from_dict
+                    self.session.cookies.update(cookiejar_from_dict(pre.get("cookies") or {}))
+                except Exception:
+                    pass
+            if pre.get("token_ready"):
+                self._token_ready = True
+
             # 1) 详情页 + 基本信息
-            detail_html = self._get_html(
-                "/company/enterpriseDetail",
-                params={"corpcode": corpcode, "corpname": corpname or "", "certType": ""},
-            )
-            basic, page_name = parse_detail_page(detail_html)
+            basic_pre = pre.get("basic")
+            if isinstance(basic_pre, dict) and basic_pre:
+                basic = copy.deepcopy(basic_pre)
+                page_name = basic.get("name") or ""
+                if not isinstance(basic.get("safety_license"), dict):
+                    basic["safety_license"] = {"cert_no": None, "issue_date": None, "valid_until": None, "status": None}
+                if not isinstance(basic.get("attendance"), dict):
+                    basic["attendance"] = {"project_manager_rate": None, "worker_rate": None}
+            else:
+                detail_html = self._get_html(
+                    "/company/enterpriseDetail",
+                    params={"corpcode": corpcode, "corpname": corpname or "", "certType": ""},
+                )
+                basic, page_name = parse_detail_page(detail_html)
             if not corpname:
                 corpname = page_name or ""
             if not basic.get("name"):
@@ -648,16 +674,25 @@ class HnClient:
                     return default
 
             # 2) 企业资质资格 + 证书办结档案
-            qual_rows, qual_total = safe(
-                "qualifications",
-                lambda: self._fetch_list(
-                    "/companyTab/compQualificationList",
-                    data={"corpcode": corpcode, "corpname": corpname},
-                    page_size=200,
-                ),
-                ([], 0),
-            )
-            raw_data["qualifications"] = qual_rows
+            qual_pre = pre.get("qual_rows")
+            if qual_pre is not None and pre.get("qual_ok", True):
+                qual_rows = list(qual_pre or [])
+                try:
+                    qual_total = int(pre.get("qual_total") or len(qual_rows))
+                except Exception:
+                    qual_total = len(qual_rows)
+                raw_data["qualifications"] = qual_rows
+            else:
+                qual_rows, qual_total = safe(
+                    "qualifications",
+                    lambda: self._fetch_list(
+                        "/companyTab/compQualificationList",
+                        data={"corpcode": corpcode, "corpname": corpname},
+                        page_size=200,
+                    ),
+                    ([], 0),
+                )
+                raw_data["qualifications"] = qual_rows
 
             certs: "OrderedDict[str, dict]" = OrderedDict()
             for r in qual_rows:

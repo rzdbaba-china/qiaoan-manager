@@ -63,6 +63,7 @@
         <option value="200">每页 200 条</option>
       </select>
       <button class="btn primary" id="btn-search">查询</button>
+      <button class="btn" id="btn-columns">显示列设置</button>
       {% if not readonly %}
       <span class="sep"></span>
       <a class="btn" id="btn-export" href="/api/admin/anomalies/export?builders_only=1">导出 Excel</a>
@@ -74,12 +75,7 @@
     </div>
     <div class="table-wrap mt8">
       <table class="data">
-        <thead>
-          <tr>
-            <th>姓名</th><th>注册类型</th><th>注册单位（平台）</th><th>注册专业</th><th>执业印章号</th>
-            <th>标注原因</th><th>有效期至</th><th>我司已售公司</th><th>命中状态</th>{% if not readonly %}<th>操作</th>{% endif %}
-          </tr>
-        </thead>
+        <thead><tr id="th-row"></tr></thead>
         <tbody id="tb"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
       </table>
     </div>
@@ -91,8 +87,40 @@
 <script>
 (function () {
   var RO = {{ 'true' if readonly else 'false' }};
+  var COL_META = {{ column_meta|tojson }};
+  var COLS = COL_META.columns || [];
   var S = { page: 1, page_size: 50, keyword: '', only_hits: false, builders_only: true, ack: '', vip: false, company_id: '' };
   var jobStop = null, curJob = null;
+
+  function colCount() { return COLS.length + (RO ? 0 : 1); }
+  function renderHead() {
+    var html = COLS.map(function (c) { return '<th>' + QA.esc(c.label) + '</th>'; }).join('');
+    if (!RO) html += '<th>操作</th>';
+    document.getElementById('th-row').innerHTML = html;
+  }
+  function hitStatusHtml(r) {
+    if (!r.is_hit) return '<span class="muted">—</span>';
+    if (r.hit_ack) return '<span class="pill gray">已处理</span>';
+    if (r.hit_is_new) return '<span class="pill red">新命中</span>';
+    return '<span class="pill amber">已命中</span>';
+  }
+  function cellHtml(key, r) {
+    if (key === 'personname') return '<b>' + QA.esc(r.personname || '') + '</b>';
+    if (key === 'specialty_label') {
+      return QA.esc(r.specialty_label || '') + (r.score !== null && r.score !== undefined && r.score !== '' ? ' <span class="muted small">(' + QA.esc(r.score) + '分)</span>' : '');
+    }
+    if (key === 'corpname') return QA.esc(r.corpname || '');
+    if (key === 'zczy') return QA.esc((r.zczy || '').replace(/,/g, '、'));
+    if (key === 'stampnum') return QA.esc(r.stampnum || '');
+    if (key === 'label_reasons') return QA.esc(r.label_reasons || '');
+    if (key === 'effectdate') return QA.esc(fmtTs(r.effectdate));
+    if (key === 'company_name') {
+      return r.is_hit ? '<b style="color:#b91c1c">' + QA.esc(r.company_name || ('#' + r.hit_company_id)) + '</b>' + (r.hit_vip ? ' <span class="pill purple">VIP</span>' : '') : '<span class="muted">—</span>';
+    }
+    if (key === 'hit_status') return hitStatusHtml(r);
+    return QA.cell(key, r);
+  }
+  function wrapCls(key) { return (key === 'corpname' || key === 'label_reasons') ? ' class="wrap"' : ''; }
 
   // 支持从主页 VIP 提醒直接带参数进入：?only_hits=1&vip=1&company_id=xx
   (function () {
@@ -133,34 +161,20 @@
 
   async function load() {
     var tb = document.getElementById('tb');
-    tb.innerHTML = '<tr><td colspan="10" class="empty">加载中…</td></tr>';
+    tb.innerHTML = '<tr><td colspan="' + colCount() + '" class="empty">加载中…</td></tr>';
     var d;
     try { d = await QA.api('/api/admin/anomalies?' + toQS(filterQuery())); }
-    catch (e) { tb.innerHTML = '<tr><td colspan="10" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
+    catch (e) { tb.innerHTML = '<tr><td colspan="' + colCount() + '" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
     var items = d.items || [];
     var html = '';
     items.forEach(function (r) {
       var hitCls = r.is_hit ? (r.hit_is_new ? 'row-danger' : 'row-warn') : '';
-      var hitStatus = '';
-      if (r.is_hit) {
-        if (r.hit_ack) hitStatus = '<span class="pill gray">已处理</span>';
-        else if (r.hit_is_new) hitStatus = '<span class="pill red">新命中</span>';
-        else hitStatus = '<span class="pill amber">已命中</span>';
-      } else hitStatus = '<span class="muted">—</span>';
-      html += '<tr class="' + hitCls + '">' +
-        '<td><b>' + QA.esc(r.personname || '') + '</b></td>' +
-        '<td>' + QA.esc(r.specialty_label || '') + (r.score !== null && r.score !== undefined && r.score !== '' ? ' <span class="muted small">(' + QA.esc(r.score) + '分)</span>' : '') + '</td>' +
-        '<td class="wrap">' + QA.esc(r.corpname || '') + '</td>' +
-        '<td>' + QA.esc((r.zczy || '').replace(/,/g, '、')) + '</td>' +
-        '<td>' + QA.esc(r.stampnum || '') + '</td>' +
-        '<td class="wrap">' + QA.esc(r.label_reasons || '') + '</td>' +
-        '<td>' + QA.esc(fmtTs(r.effectdate)) + '</td>' +
-        '<td>' + (r.is_hit ? '<b style="color:#b91c1c">' + QA.esc(r.company_name || ('#' + r.hit_company_id)) + '</b>' + (r.hit_vip ? ' <span class="pill purple">VIP</span>' : '') : '<span class="muted">—</span>') + '</td>' +
-        '<td>' + hitStatus + '</td>' +
-        (RO ? '' : '<td>' + (r.is_hit && !r.hit_ack ? '<button class="btn small" data-ack="' + r.id + '">标记已处理</button>' : '') + '</td>') +
-        '</tr>';
+      html += '<tr class="' + hitCls + '">';
+      COLS.forEach(function (c) { html += '<td' + wrapCls(c.key) + '>' + cellHtml(c.key, r) + '</td>'; });
+      if (!RO) html += '<td>' + (r.is_hit && !r.hit_ack ? '<button class="btn small" data-ack="' + r.id + '">标记已处理</button>' : '') + '</td>';
+      html += '</tr>';
     });
-    tb.innerHTML = html || '<tr><td colspan="10" class="empty">' + (RO ? '暂无数据' : '暂无数据。可点击上方「开始 / 续跑：全量同步异常名单」从平台拉取。') + '</td></tr>';
+    tb.innerHTML = html || '<tr><td colspan="' + colCount() + '" class="empty">' + (RO ? '暂无数据' : '暂无数据。可点击上方「开始 / 续跑：全量同步异常名单」从平台拉取。') + '</td></tr>';
     document.getElementById('an-summary').innerHTML = '共 <b>' + d.total + '</b> 条，第 ' + d.page + ' / ' + d.pages + ' 页' +
       (d.stats ? '　｜　全库有效记录 ' + d.stats.total + ' 条，命中 ' + d.stats.hits + ' 条（新命中 ' + d.stats.new_hits + '，VIP 命中 ' + (d.stats.vip_hits || 0) + '），涉及我司公司 ' + d.stats.hit_companies + ' 家' : '');
     renderPager(d);
@@ -204,6 +218,16 @@
     document.getElementById(id).addEventListener('change', function () { document.getElementById('btn-search').click(); });
   });
   document.getElementById('f-kw').addEventListener('keydown', function (e) { if (e.key === 'Enter') document.getElementById('btn-search').click(); });
+  document.getElementById('btn-columns').onclick = function () {
+    QA.openColumnSettings({
+      module: 'anomalies',
+      title: (RO ? '客户端' : '管理端') + ' · 异常人员名单显示列',
+      hint: '勾选异常人员名单要显示的列（顺序固定）；保存后只影响' + (RO ? '客户端' : '管理端') + '的异常人员名单列表。',
+      allColumns: COL_META.all_columns,
+      columns: COLS,
+      onSave: function (saved) { COL_META.columns = saved; COLS = saved; renderHead(); load(); }
+    });
+  };
 
   if (!RO) {
   document.getElementById('tb').addEventListener('click', async function (e) {
@@ -303,6 +327,7 @@
     } catch (e) {}
   }
 
+  renderHead();
   load();
   if (!RO) { fillCompanies(); checkActive(); }
 })();

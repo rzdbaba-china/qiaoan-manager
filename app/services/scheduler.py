@@ -10,7 +10,14 @@ from typing import Optional
 from .. import config, db, fields
 
 _started = False
+_started_at = ""
+_last_tick = ""
 _tick_lock = threading.Lock()
+
+
+def status() -> dict:
+    """调度器心跳状态，供 /healthz 与运维监控判断调度线程是否还活着。"""
+    return {"started": bool(_started), "started_at": _started_at, "last_tick": _last_tick}
 
 
 def _parse_dt(s: str) -> Optional[datetime]:
@@ -118,6 +125,15 @@ def tick(now: Optional[datetime] = None) -> None:
                 res = jobs.create_job("anomaly", "定时同步异常人员名单", {"resume": True}, None, created_by="system")
                 _record("anomaly", "started", "任务 #%s" % res["id"])
 
+        # 2.2) 自动补全详尽信息队列（仅详情为空或已过期的公司，后台分批执行）
+        try:
+            from . import detail_auto
+            res = detail_auto.dispatch(now)
+            if res:
+                _record("detail_auto", "started", "任务 #%s：%d 家（自动补全详尽信息）" % (res["id"], res.get("total") or 0))
+        except Exception:
+            pass
+
         # 2.5) 详尽信息缓存定期清理
         cc = settings.get("cache") or {}
         if cc.get("auto_clean", True):
@@ -138,6 +154,13 @@ def tick(now: Optional[datetime] = None) -> None:
                 })
                 _record("cache_cleanup", "ok" if res.get("ok") else "error",
                         res.get("summary") or res.get("message") or "")
+
+        # 2.7) SQLite 每日维护：完整性检查 + optimize + WAL checkpoint
+        last_m = db.kv_get("sched_last_db_maint", "") or ""
+        if str(last_m)[:10] != now.strftime("%Y-%m-%d"):
+            db.kv_set("sched_last_db_maint", now.strftime("%Y-%m-%d %H:%M:%S"))
+            res = db.maintenance()
+            _record("db_maintenance", "ok" if res.get("ok") else "error", res.get("message") or "")
 
         # 3) 备份到期提醒
         bc = settings.get("backup") or {}
@@ -168,6 +191,7 @@ def tick(now: Optional[datetime] = None) -> None:
 
 
 def _loop() -> None:
+    global _last_tick
     # 启动后先等 10 秒，再每 15 秒检查一次
     time.sleep(10)
     while True:
@@ -175,12 +199,15 @@ def _loop() -> None:
             tick()
         except Exception:
             pass
+        _last_tick = config.now_str()
         time.sleep(15)
 
 
 def start() -> None:
-    global _started
+    global _started, _started_at
     if _started:
         return
     _started = True
+    _started_at = config.now_str()
+    _last_tick = ""
     threading.Thread(target=_loop, name="qa-scheduler", daemon=True).start()

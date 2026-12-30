@@ -4,15 +4,18 @@
 
 用法（在开发机执行）：
     set SSH_PASS=<服务器 root 密码>      # 或 PowerShell: $env:SSH_PASS="..."
-    python deploy.py                     # 打包上传源码 + 服务器 docker compose up -d --build + 健康检查
+    python deploy.py                     # 发布前检查 → 打包 → 构建部署 → 等待健康检查通过
     python deploy.py --no-build          # 只上传并重建容器，不重新构建镜像（仅改 .env/配置时用）
+    python deploy.py --skip-checks       # 跳过发布前自动检查（仅紧急情况使用）
 
 环境变量：SSH_HOST(默认 rzdbaba.cc.cd) SSH_PORT(默认 1020) SSH_USER(默认 root) SSH_PASS(必填)
           REMOTE_DIR(默认 /docker/qiaoan-manager) QA_WEB_PORT(默认读 .env，否则 8692)
 说明：服务器上的 .env（端口/初始密码）不会被覆盖；data/、.git、__pycache__ 不打包。
 """
 import getpass
+import json
 import os
+import subprocess
 import sys
 import tarfile
 import time
@@ -93,7 +96,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--port", default=os.environ.get("QA_WEB_PORT", "8692"))
+    ap.add_argument("--skip-checks", action="store_true", help="跳过发布前检查")
     args = ap.parse_args()
+
+    if not args.skip_checks:
+        print("执行发布前检查（Python/模板/JS/单元测试）...", flush=True)
+        rc = subprocess.run([sys.executable, os.path.join(HERE, "release_check.py")], cwd=HERE).returncode
+        if rc != 0:
+            print("发布前检查未通过，已中止部署。")
+            sys.exit(1)
 
     tar_path = os.path.join(os.environ.get("TEMP", "/tmp"), "qiaoan_manager.tar.gz")
     n = pack_project(tar_path)
@@ -125,7 +136,7 @@ def main():
                "open('.env','w').write('QA_WEB_PORT=' + '%s' + '\\nQA_ADMIN_PASSWORD=' + adm + '\\nQA_CLIENT_PASSWORD=' + cli + '\\n')\n"
                "print('.env created')\n"
                "PYEOF\n"
-               "chmod 600 %s/.env && cat %s/.env") % (REMOTE_DIR, args.port, REMOTE_DIR, REMOTE_DIR)
+               "chmod 600 %s/.env && echo .env ready") % (REMOTE_DIR, args.port, REMOTE_DIR)
         run(ssh, cmd)
 
     if not args.no_build:
@@ -154,15 +165,37 @@ def main():
         print("docker compose 失败：\n", (err or out)[-3000:])
         sys.exit(1)
 
-    time.sleep(4)
+    # 部署后等待容器 healthy + /healthz 返回 ok（最多约 80 秒）
+    print("等待容器启动并健康检查...", flush=True)
+    healthy = False
+    st = ""
+    hz = ""
+    for _ in range(40):
+        time.sleep(2)
+        _, st, _ = run(ssh, "docker inspect --format '{{.State.Health.Status}}' qiaoan-manager 2>/dev/null || echo missing", echo=False)
+        st = st.strip()
+        rc, out, err = run(ssh, "curl -sS -m 5 http://127.0.0.1:%s/healthz" % args.port, echo=False)
+        hz = (out or err).strip()
+        ok_json = False
+        try:
+            ok_json = bool(json.loads(hz).get("ok"))
+        except Exception:
+            ok_json = False
+        if st == "healthy" and rc == 0 and ok_json:
+            healthy = True
+            break
+        # 构建后镜像启动可能需要一点时间，继续等待
     run(ssh, "docker ps --filter name=qiaoan-manager --format '{{.Names}} {{.Status}} {{.Ports}}'")
-    _, out, _ = run(ssh, "docker logs --tail 30 qiaoan-manager 2>&1", echo=False)
-    print("---- 容器最近日志 ----\n" + out.strip())
-    run(ssh, "curl -sS -m 8 http://127.0.0.1:%s/healthz; echo" % args.port)
-    _, st, _ = run(ssh, "docker inspect --format '{{.State.Health.Status}}' qiaoan-manager", echo=False)
-    print("健康状态：", st.strip())
-    _, envout, _ = run(ssh, "cat %s/.env" % REMOTE_DIR, echo=False)
-    print("---- 服务器 .env（请妥善保存） ----\n" + envout.strip())
+    if not healthy:
+        print("部署后健康检查未通过：health=%s healthz=%s" % (st, hz[-500:]))
+        _, out, _ = run(ssh, "docker logs --tail 60 qiaoan-manager 2>&1", echo=False)
+        print("---- 容器最近日志 ----\n" + (out or "").strip())
+        ssh.close()
+        sys.exit(1)
+    print("健康状态：%s" % st)
+    print("healthz：%s" % hz)
+    _, out, _ = run(ssh, "docker logs --tail 15 qiaoan-manager 2>&1", echo=False)
+    print("---- 容器最近日志 ----\n" + (out or "").strip())
     ssh.close()
     print("完成：http://192.168.50.138:%s" % args.port)
 

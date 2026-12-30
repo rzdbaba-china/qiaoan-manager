@@ -19,6 +19,7 @@
         </select>
       </label>
       <button class="btn primary" id="btn-search">查询</button>
+      <button class="btn" id="btn-columns">显示列设置</button>
       <span class="sep"></span>
       <button class="btn" id="btn-refresh-all">重新查询全部异常公司</button>
       <span class="sep"></span>
@@ -47,17 +48,7 @@
     <div class="table-wrap">
       <table class="data" id="tbl">
         <thead>
-          <tr>
-            <th style="width:34px"><input type="checkbox" id="chk-all-head" title="全选本页"></th>
-            <th>统一社会信用代码</th>
-            <th>公司名称</th>
-            <th>备注</th>
-            <th>纳入异常时间</th>
-            <th>异常说明</th>
-            <th>最近尝试时间</th>
-            <th>最近错误</th>
-            <th style="min-width:280px">操作</th>
-          </tr>
+          <tr id="th-row"></tr>
         </thead>
         <tbody id="tb"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
       </table>
@@ -68,9 +59,32 @@
 {% block scripts %}
 <script>
 (function () {
+  var COL_META = {{ column_meta|tojson }};
+  var COLS = COL_META.columns || [];
   var rowsById = {};
   var selected = new Set();
   var curJob = null, jobStop = null;
+
+  function colCount() { return COLS.length + 2; }
+  function renderHead() {
+    var html = '<th style="width:34px"><input type="checkbox" id="chk-all-head" title="全选本页"></th>';
+    html += COLS.map(function (c) { return '<th>' + QA.esc(c.label) + '</th>'; }).join('');
+    html += '<th style="min-width:280px">操作</th>';
+    document.getElementById('th-row').innerHTML = html;
+    var h = document.getElementById('chk-all-head');
+    if (h) h.onchange = function () { setAll(this.checked); };
+  }
+  function cellHtml(key, r) {
+    if (key === 'credit_code') return '<span style="font-family:Consolas,monospace">' + QA.esc(r.credit_code || '') + '</span>';
+    if (key === 'name') return r.name ? '<b>' + QA.esc(r.name) + '</b>' : '<span class="muted">（平台未返回名称）</span>';
+    if (key === 'note') return r.note ? QA.esc(r.note) : '<span class="muted">—</span>';
+    if (key === 'abnormal_at') return QA.esc(r.abnormal_at || '—');
+    if (key === 'abnormal_reason') return QA.esc(r.abnormal_reason || '—');
+    if (key === 'last_attempt_at') return QA.esc(r.last_attempt_at || '—');
+    if (key === 'last_error') return r.last_error ? QA.esc(r.last_error) : '<span class="muted">—</span>';
+    return QA.cell(key, r);
+  }
+  function wrapCls(key) { return (key === 'abnormal_reason' || key === 'last_error') ? ' class="wrap"' : (key === 'abnormal_at' || key === 'last_attempt_at') ? ' class="nowrap"' : ''; }
   var PS = localStorage.getItem('qa_page_size') || '50';
   if (['50', '100', '200', 'all'].indexOf(PS) < 0) PS = '50';
   var psEl = document.getElementById('f-pagesize');
@@ -95,20 +109,14 @@
     var items = d.items || [];
     items.forEach(function (r) { rowsById[r.id] = r; });
     if (!items.length) {
-      document.getElementById('tb').innerHTML = '<tr><td colspan="9" class="empty">当前没有异常公司（四库平台查不到任何信息的已售公司会自动收纳到这里）</td></tr>';
+      document.getElementById('tb').innerHTML = '<tr><td colspan="' + colCount() + '" class="empty">当前没有异常公司（四库平台查不到任何信息的已售公司会自动收纳到这里）</td></tr>';
     } else {
       var html = '';
       items.forEach(function (r) {
         html += '<tr data-id="' + r.id + '">' +
-          '<td><input type="checkbox" class="row-chk" data-id="' + r.id + '"></td>' +
-          '<td style="font-family:Consolas,monospace">' + QA.esc(r.credit_code) + '</td>' +
-          '<td>' + (r.name ? '<b>' + QA.esc(r.name) + '</b>' : '<span class="muted">（平台未返回名称）</span>') + '</td>' +
-          '<td>' + (r.note ? QA.esc(r.note) : '<span class="muted">—</span>') + '</td>' +
-          '<td class="nowrap">' + QA.esc(r.abnormal_at || '—') + '</td>' +
-          '<td class="wrap">' + QA.esc(r.abnormal_reason || '—') + '</td>' +
-          '<td class="nowrap">' + QA.esc(r.last_attempt_at || '—') + '</td>' +
-          '<td class="wrap">' + (r.last_error ? QA.esc(r.last_error) : '<span class="muted">—</span>') + '</td>' +
-          '<td class="nowrap">' +
+          '<td><input type="checkbox" class="row-chk" data-id="' + r.id + '"></td>';
+        COLS.forEach(function (c) { html += '<td' + wrapCls(c.key) + '>' + cellHtml(c.key, r) + '</td>'; });
+        html += '<td class="nowrap">' +
             '<button class="btn small blue" data-act="retry" data-id="' + r.id + '">重新查询</button> ' +
             '<button class="btn small" data-act="restore" data-id="' + r.id + '">恢复为正常</button> ' +
             '<button class="btn small" data-act="edit" data-id="' + r.id + '">编辑</button> ' +
@@ -118,7 +126,7 @@
       document.getElementById('tb').innerHTML = html;
     }
     document.getElementById('chk-all').checked = false;
-    document.getElementById('chk-all-head').checked = false;
+    var ch = document.getElementById('chk-all-head'); if (ch) ch.checked = false;
     summary.innerHTML = '共 <b>' + d.total + '</b> 家异常公司（待管理员人工处理）' + (PS === 'all' ? '，当前显示全部' : '，每页 ' + d.page_size + ' 条');
   }
 
@@ -132,11 +140,10 @@
       if (checked) selected.add(id); else selected.delete(id);
     });
     document.getElementById('chk-all').checked = checked;
-    document.getElementById('chk-all-head').checked = checked;
+    var ch = document.getElementById('chk-all-head'); if (ch) ch.checked = checked;
     updateSelCount();
   }
   document.getElementById('chk-all').onchange = function () { setAll(this.checked); };
-  document.getElementById('chk-all-head').onchange = function () { setAll(this.checked); };
   document.getElementById('tb').addEventListener('change', function (e) {
     var cb = e.target.closest('.row-chk'); if (!cb) return;
     var id = Number(cb.getAttribute('data-id'));
@@ -193,6 +200,16 @@
   // 按钮
   document.getElementById('btn-search').onclick = load;
   document.getElementById('q').addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+  document.getElementById('btn-columns').onclick = function () {
+    QA.openColumnSettings({
+      module: 'abnormal',
+      title: '管理端 · 异常公司显示列',
+      hint: '勾选异常公司列表要显示的列（顺序固定）；保存后只影响管理端的异常公司列表。',
+      allColumns: COL_META.all_columns,
+      columns: COLS,
+      onSave: function (saved) { COL_META.columns = saved; COLS = saved; renderHead(); load(); }
+    });
+  };
   document.getElementById('btn-refresh-all').onclick = function () {
     if (!Object.keys(rowsById).length) { QA.toast('当前没有异常公司', 'warn'); return; }
     startRefresh({ scope: 'abnormal' });
@@ -264,6 +281,7 @@
     };
   }
 
+  renderHead();
   load();
 })();
 </script>

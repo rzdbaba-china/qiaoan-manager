@@ -400,6 +400,9 @@ class HnFetcher:
         out["safety_issue_date"] = norm_date(pick("发证日期"))
         out["safety_valid_until"] = norm_date(pick("安全生产许可证有效日期", "有效日期"))
         out["safety_status"] = pick("证书状态") or out.get("safetyStatus", "")
+        # 考勤率：页面值形如“0%（0表示该企业无实名制系统数据）”，只保留百分比部分，供详情预取复用
+        out["pm_attendance_rate"] = pick("项目经理平均考勤率").split("（")[0].split("(")[0].strip()
+        out["worker_attendance_rate"] = pick("建筑工人平均考勤率").split("（")[0].split("(")[0].strip()
         return out
 
     def post_qual(self, code: str) -> dict:
@@ -481,9 +484,11 @@ class HnFetcher:
             # 3) 资质
             rows: list[dict] = []
             qual_err = ""
+            qual_total = 0
             try:
                 j = self.post_qual(code)
                 rows = j.get("rows") or []
+                qual_total = int(j.get("total") or len(rows))
             except Exception as exc:  # noqa: BLE001
                 qual_err = str(exc)[:150]
 
@@ -543,6 +548,48 @@ class HnFetcher:
             else:
                 rec["personnel_sufficient"] = "未知"
             rec["detail_done"] = bool(detail)
+
+            # 2.0：预取数据（详情页基本信息 + 资质行 + 当前验证码会话），供详情任务复用，避免重复抓详情页/资质/重新过码
+            try:
+                pref_basic = None
+                if detail:
+                    pref_rc = detail.get("registered_capital_wan") or None
+                    if pref_rc is not None:
+                        try:
+                            num = float(pref_rc)
+                            pref_rc = int(num) if num.is_integer() else num
+                        except Exception:
+                            pass
+                    pref_basic = {
+                        "name": name or None,
+                        "credit_code": code,
+                        "legal_rep": detail.get("legal_rep") or None,
+                        "reg_type": detail.get("reg_type") or None,
+                        "reg_location": detail.get("city") or None,
+                        "established": detail.get("established") or None,
+                        "registered_capital_wan": pref_rc,
+                        "address": detail.get("address") or None,
+                        "safety_license": {
+                            "cert_no": lic or None,
+                            "issue_date": issue or None,
+                            "valid_until": valid or None,
+                            "status": (detail.get("safety_status") or ("无" if not (lic or "").strip() else "")) or None,
+                        },
+                        "attendance": {
+                            "project_manager_rate": detail.get("pm_attendance_rate") or None,
+                            "worker_rate": detail.get("worker_attendance_rate") or None,
+                        },
+                    }
+                rec["_prefetch"] = {
+                    "basic": pref_basic,
+                    "qual_ok": not qual_err,
+                    "qual_rows": rows if not qual_err else None,
+                    "qual_total": qual_total or len(rows),
+                    "cookies": requests.utils.dict_from_cookiejar(self.s.cookies),
+                    "token_ready": bool(self.token_ready),
+                }
+            except Exception:
+                pass
 
             errs = [e for e in (safety_err, qual_err) if e]
             if errs:

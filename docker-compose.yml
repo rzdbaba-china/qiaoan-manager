@@ -4,6 +4,13 @@ services:
     image: qiaoan-manager:latest
     container_name: qiaoan-manager
     restart: always
+    init: true
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "${QA_WEB_PORT:-8690}:8000"
     environment:

@@ -14,8 +14,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import config, db, fields, security
-from .services import anomaly, backup, cache_cleanup, companies, detail, export, jobs, phone, scheduler
+from . import config, db, fields, security, columns as column_prefs
+from .services import anomaly, backup, cache_cleanup, companies, detail, detail_auto, export, jobs, phone, scheduler
 
 templates = Jinja2Templates(directory=str(config.APP_DIR / "templates"))
 
@@ -31,6 +31,14 @@ async def lifespan(app: FastAPI):
         pass
     scheduler.start()
     yield
+    # 服务停止时优雅结束运行中的任务（容器重建默认有 20s 停机宽限）
+    try:
+        res = jobs.shutdown_gracefully(timeout=8.0)
+        if res.get("cancelled"):
+            print("[shutdown] 已停止任务 %d 个，自动补全重新排队 %d 家" % (
+                res.get("cancelled") or 0, res.get("requeued") or 0))
+    except Exception as exc:  # noqa: BLE001
+        print("[shutdown] 任务收尾失败：%s" % str(exc)[:150])
 
 
 app = FastAPI(title=config.APP_NAME, version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -101,7 +109,19 @@ def _is_readonly(user: dict) -> bool:
 # ---------------------------------------------------------------------------
 @app.get("/healthz")
 def healthz():
-    return {"ok": True, "app": config.APP_SHORT, "version": config.VERSION, "time": config.now_str()}
+    db_ok, db_err = db.quick_check()
+    sched = scheduler.status()
+    payload = {
+        "ok": bool(db_ok), "app": config.APP_SHORT, "version": config.VERSION,
+        "time": config.now_str(), "db_ok": bool(db_ok),
+        "scheduler_started": bool(sched.get("started")),
+        "scheduler_last_tick": sched.get("last_tick") or "",
+    }
+    if db_err:
+        payload["db_error"] = db_err
+    if not db_ok:
+        return JSONResponse(payload, status_code=503)
+    return payload
 
 
 @app.get("/", include_in_schema=False)
@@ -171,7 +191,8 @@ def admin_alerts_page(request: Request):
     user = security.require_page_user(request)
     settings = db.get_settings()
     return templates.TemplateResponse(request, "admin/alerts.html", _ctx(
-        request, user, "alerts", settings=settings))
+        request, user, "alerts", settings=settings,
+        column_meta=column_prefs.page_meta(settings, "alerts", column_prefs.role_of(user))))
 
 
 @app.get("/admin/anomalies", include_in_schema=False)
@@ -180,7 +201,8 @@ def admin_anomalies_page(request: Request):
     settings = db.get_settings()
     an_st = anomaly.stats()
     return templates.TemplateResponse(request, "admin/anomalies.html", _ctx(
-        request, user, "anomalies", settings=settings, anomaly_stats=an_st))
+        request, user, "anomalies", settings=settings, anomaly_stats=an_st,
+        column_meta=column_prefs.page_meta(settings, "anomalies", column_prefs.role_of(user))))
 
 
 @app.get("/admin/jobs", include_in_schema=False)
@@ -191,7 +213,8 @@ def admin_jobs_page(request: Request):
         return RedirectResponse("/admin/companies")
     settings = db.get_settings()
     return templates.TemplateResponse(request, "admin/jobs.html", _ctx(
-        request, user, "jobs", settings=settings))
+        request, user, "jobs", settings=settings,
+        column_meta=column_prefs.page_meta(settings, "jobs", column_prefs.role_of(user))))
 
 
 @app.get("/admin/abnormal", include_in_schema=False)
@@ -200,7 +223,8 @@ def admin_abnormal_page(request: Request):
     user = security.require_page_user(request, "admin")
     settings = db.get_settings()
     return templates.TemplateResponse(request, "admin/abnormal.html", _ctx(
-        request, user, "abnormal", settings=settings))
+        request, user, "abnormal", settings=settings,
+        column_meta=column_prefs.page_meta(settings, "abnormal", column_prefs.role_of(user))))
 
 
 @app.get("/admin/settings", include_in_schema=False)
@@ -209,7 +233,7 @@ def admin_settings_page(request: Request):
     settings = db.get_settings()
     return templates.TemplateResponse(request, "admin/settings.html", _ctx(
         request, user, "settings", settings=settings, settings_json=json.dumps(settings, ensure_ascii=False),
-        cache_stats=cache_cleanup.stats()))
+        cache_stats=cache_cleanup.stats(), detail_auto_stats=detail_auto.stats()))
 
 
 @app.get("/admin/backup", include_in_schema=False)
@@ -331,15 +355,31 @@ def api_admin_companies(request: Request):
 
 @app.post("/api/account/columns")
 async def api_account_columns(request: Request):
-    """公司列表自定义显示列：管理端与客户端各自保存自己的显示列，互不影响。"""
+    """各列表模块自定义显示列：管理端与客户端各自保存自己的显示列，互不影响。"""
     user = _require_staff(request)
     data = await _json_body(request)
-    cols = [c for c in (data.get("columns") or data.get("admin_columns") or []) if c in fields.FIELDS]
-    if not cols:
-        return JSONResponse({"ok": False, "message": "至少保留一列"}, status_code=400)
+    module = str(data.get("module") or "companies").strip()
     settings = db.get_settings()
     display = dict(settings.get("display") or {})
     readonly = _is_readonly(user)
+    role = "client" if readonly else "admin"
+    if module != "companies":
+        spec = column_prefs.MODULES.get(module)
+        if not spec:
+            return JSONResponse({"ok": False, "message": "未知的列表模块"}, status_code=400)
+        if role not in spec.get("roles", ()):
+            return JSONResponse({"ok": False, "message": "当前账号无权修改该模块的显示列"}, status_code=403)
+        cols = column_prefs.save_selection(display, module, role, data.get("columns") or [])
+        if not cols:
+            return JSONResponse({"ok": False, "message": "至少保留一列"}, status_code=400)
+        settings["display"] = display
+        db.save_settings(settings)
+        db.audit(user["username"], user.get("role") or "", "save_columns",
+                 "%s %s %d 列" % (role, module, len(cols)), security.client_ip(request))
+        return {"ok": True, "message": "显示列已保存", "module": module, "columns": cols}
+    cols = [c for c in (data.get("columns") or data.get("admin_columns") or []) if c in fields.FIELDS]
+    if not cols:
+        return JSONResponse({"ok": False, "message": "至少保留一列"}, status_code=400)
     if readonly:
         display["client_columns"] = cols
         if "page_size" in data:
@@ -357,8 +397,8 @@ async def api_account_columns(request: Request):
     settings["display"] = display
     db.save_settings(settings)
     db.audit(user["username"], user.get("role") or "", "save_columns",
-             "%s %d 列" % ("client" if readonly else "admin", len(cols)), security.client_ip(request))
-    return {"ok": True, "message": "显示列已保存", "columns": cols}
+             "%s companies %d 列" % (role, len(cols)), security.client_ip(request))
+    return {"ok": True, "message": "显示列已保存", "module": "companies", "columns": cols}
 
 
 @app.post("/api/admin/companies")
@@ -502,6 +542,10 @@ def api_admin_export(request: Request):
         cols = [c for c in settings["display"]["admin_columns"] if c in fields.FIELDS]
     if not cols:
         cols = list(fields.ADMIN_DEFAULT_COLUMNS)
+    # 导出始终包含到期时间相关信息，避免用户自定义显示列隐藏到期列后导出缺失
+    for due_col in ("safety_valid_until", "safety_days_left", "qual_valid_until", "qual_days_left"):
+        if due_col not in cols:
+            cols.append(due_col)
     fmt = (qp.get("format") or "xlsx").lower()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     if fmt == "csv":
@@ -558,8 +602,17 @@ def _start_detail_job_for_ids(user: dict, ids: list[int], request: Request, sing
         return JSONResponse({"ok": False, "message": "公司不存在"}, status_code=404)
     if jobs.has_running("detail"):
         aj = jobs.active_job("detail")
+        try:
+            aj_params = json.loads((aj or {}).get("params_json") or "{}")
+        except Exception:
+            aj_params = {}
+        auto_job = bool(aj_params.get("auto"))
         own_job = bool(aj and aj.get("created_by") == user["username"])
-        payload = {"ok": False, "message": "已有详尽信息任务在进行中（#%s），请稍候" % (aj or {}).get("id")}
+        if auto_job:
+            payload = {"ok": False, "auto_job": True,
+                       "message": "后台正在自动补全详尽信息（任务 #%s），为避免平台限流暂不能同时获取；请等这批完成，或管理员到任务中心暂停/取消后再试" % (aj or {}).get("id")}
+        else:
+            payload = {"ok": False, "message": "已有详尽信息任务在进行中（#%s），请稍候" % (aj or {}).get("id")}
         if own_job or not _is_readonly(user):
             payload["active_job_id"] = (aj or {}).get("id")
             payload["job"] = jobs.get_job(aj["id"]) if aj else None
@@ -668,7 +721,7 @@ def api_admin_alerts(request: Request):
     qp = dict(request.query_params)
     settings = db.get_settings()
     rows = companies.expiring_rows(settings.get("alarm"), qp.get("keyword") or "")
-    cols = ["name", "credit_code", "safety_cert_no", "safety_valid_until", "safety_days_left",
+    cols = ["name", "credit_code", "safety_cert_no", "safety_status", "safety_valid_until", "safety_days_left",
             "qual_cert_nos", "qual_valid_until", "qual_days_left", "qual_status", "personnel_sufficient", "phone", "note", "vip"]
     items = []
     for r in rows:
@@ -903,6 +956,15 @@ async def api_admin_settings_save(request: Request, section: str):
             new_section["client_page_size"] = max(10, min(500, int(new_section.get("client_page_size") or 50)))
         except Exception:
             new_section["client_page_size"] = 50
+        for module, sp in column_prefs.MODULES.items():
+            valid = set(column_prefs.valid_keys(module))
+            defaults_mod = column_prefs.default_columns(module)
+            for role in sp.get("roles", ()):
+                key = column_prefs.setting_key(module, role)
+                mod_cols = [c for c in (new_section.get(key) or defaults_mod) if c in valid]
+                if not mod_cols:
+                    mod_cols = list(defaults_mod)
+                new_section[key] = mod_cols
     if section == "cache":
         try:
             new_section["keep_days"] = max(1, min(3650, int(new_section.get("keep_days") or 30)))
@@ -916,6 +978,19 @@ async def api_admin_settings_save(request: Request, section: str):
         except Exception:
             new_section["daily_time"] = "03:30"
         new_section["mode"] = "daily"
+    if section == "detail_auto":
+        try:
+            new_section["stale_days"] = max(0, min(3650, int(new_section.get("stale_days") or 0)))
+        except Exception:
+            new_section["stale_days"] = 30
+        try:
+            new_section["batch_size"] = max(1, min(200, int(new_section.get("batch_size") or 10)))
+        except Exception:
+            new_section["batch_size"] = 10
+        try:
+            new_section["daily_limit"] = max(0, min(1000000, int(new_section.get("daily_limit") or 0)))
+        except Exception:
+            new_section["daily_limit"] = 0
     if section == "phone":
         srcs = [s for s in (new_section.get("sources") or []) if s in ("qcc", "tyc")]
         new_section["sources"] = srcs or ["qcc", "tyc"]
@@ -1041,6 +1116,21 @@ async def api_admin_users_delete(request: Request, uid: int):
 # ---------------------------------------------------------------------------
 # 管理端：备份与恢复
 # ---------------------------------------------------------------------------
+@app.get("/api/admin/export-all")
+def api_admin_export_all(request: Request):
+    """导出整个系统的业务数据（多工作表 Excel，不可直接导入恢复；完整恢复请用备份 zip）。"""
+    user = _require_admin(request)
+    raw = export.system_xlsx_bytes()
+    stamp = config.now_str().replace("-", "").replace(":", "").replace(" ", "-")
+    filename = "qiaoan-system-export-%s.xlsx" % stamp
+    db.audit(user["username"], "admin", "export_all", "%.1f KB" % (len(raw) / 1024.0), security.client_ip(request))
+    return Response(
+        content=raw,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=_download_headers(filename),
+    )
+
+
 @app.get("/api/admin/backups")
 def api_admin_backups(request: Request):
     _require_admin(request)

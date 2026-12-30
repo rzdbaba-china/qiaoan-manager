@@ -10,6 +10,7 @@
   <div class="tabs" id="tabs">
     <button type="button" data-tab="alarm" class="active">到期报警</button>
     <button type="button" data-tab="schedule">定时查询</button>
+    <button type="button" data-tab="detail_auto">详尽信息</button>
     <button type="button" data-tab="cache">缓存清理</button>
     <button type="button" data-tab="vip">VIP客户组</button>
     <button type="button" data-tab="anomaly">异常名单同步</button>
@@ -108,6 +109,25 @@
       <div class="toolbar mt12">
         <button class="btn primary" data-save="schedule">保存定时查询设置</button>
         <a class="btn ghost" href="/admin/jobs">去任务中心手动发起 →</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 详尽信息自动补全 ============ -->
+  <div class="tab-pane" data-pane="detail_auto">
+    <div class="card">
+      <h2>详尽信息自动补全（后台队列）</h2>
+      <div class="small muted mb8">普通刷新只抓公司摘要信息，保持轻量不拖慢批量查询。启用后，刷新成功的公司如果「详细信息为空」或「详细信息超过设定天数未更新」，会自动加入后台队列，由调度器在没有详情任务时按批生成详细信息。刷新时抓到的企业详情页、资质列表和验证码会话会暂存给后台详情任务复用，避免重复请求和重新过码；暂存数据最多保留 24 小时，验证码会话只在 20 分钟内复用。</div>
+      <div id="da-stat" class="banner info mb8">后台自动补全队列：待制作 <b>{{ detail_auto_stats.queue_count }}</b> 家；今天已自动排队 <b>{{ detail_auto_stats.today_count }}</b> 家；暂存预取数据 <b>{{ detail_auto_stats.prefetch_count }}</b> 条。</div>
+      <div class="form-grid">
+        <div class="form-row check"><input type="checkbox" id="da-enabled" data-key="enabled" data-type="bool" {% if settings.detail_auto.enabled %}checked{% endif %}><label for="da-enabled">启用自动补全：刷新时把详情为空或过期的公司加入后台队列</label></div>
+        <div class="form-row"><label>详情过期天数（超过 N 天视为过期；0=仅详情为空时自动补全）</label><input type="number" data-key="stale_days" data-type="int" min="0" max="3650" value="{{ settings.detail_auto.stale_days }}"><div class="desc">例如填 30：详情为空或上次获取详情超过 30 天的公司，才在刷新后自动排队；最近 30 天内获取过详情的不重复制作</div></div>
+        <div class="form-row"><label>每个自动任务最多处理家数</label><input type="number" data-key="batch_size" data-type="int" min="1" max="200" value="{{ settings.detail_auto.batch_size }}"><div class="desc">默认 10 家一批（约 2~4 分钟），批次间由调度器自动接续；可在任务中心暂停/取消当前自动任务</div></div>
+        <div class="form-row"><label>每天最多自动排队家数（0=不限）</label><input type="number" data-key="daily_limit" data-type="int" min="0" max="1000000" value="{{ settings.detail_auto.daily_limit }}"><div class="desc">控制每天新加入队列的公司数量，避免一次性排队过多</div></div>
+      </div>
+      <div class="toolbar mt12">
+        <button class="btn primary" data-save="detail_auto">保存详尽信息设置</button>
+        <a class="btn ghost" href="/admin/jobs">去任务中心查看自动任务 →</a>
       </div>
     </div>
   </div>

@@ -269,10 +269,21 @@ def fetch_detail(cid: int, log_fn=None, should_cancel=None) -> dict:
         return {"ok": False, "message": "详尽信息模块加载失败：%s" % exc}
 
     t0 = time.time()
+    prefetch = None
+    try:
+        from . import detail_auto
+        prefetch = detail_auto.load_prefetch(cid)
+        if prefetch:
+            # 基本信息/资质预取 24h 内可复用；Cookie/验证码令牌只在短时间内复用，过期自动重新过码
+            if float(prefetch.get("_age_minutes") or 0) > detail_auto.PREFETCH_AUTH_MAX_MINUTES:
+                prefetch.pop("cookies", None)
+                prefetch.pop("token_ready", None)
+    except Exception:
+        prefetch = None
     with _DETAIL_LOCK:
         try:
             data = get_company(code, corpname=name or None, refresh=True, cache=False,
-                               should_cancel=should_cancel)
+                               should_cancel=should_cancel, prefetched=prefetch)
         except Exception as exc:  # noqa: BLE001
             log("详尽信息抓取失败：%s" % str(exc)[:150])
             return {"ok": False, "message": str(exc)[:200]}
@@ -345,6 +356,9 @@ def fetch_detail(cid: int, log_fn=None, should_cancel=None) -> dict:
             (cid, now, json.dumps(data, ensure_ascii=False)),
         )
         conn.execute("DELETE FROM company_persons WHERE company_id=?", (cid,))
+        # 2.0：详尽信息已更新，清掉对应的预取缓存和自动补全队列项
+        conn.execute("DELETE FROM detail_prefetch WHERE company_id=?", (cid,))
+        conn.execute("DELETE FROM detail_queue WHERE company_id=?", (cid,))
         for kind, arr in saved_persons.items():
             for p in arr:
                 conn.execute(
