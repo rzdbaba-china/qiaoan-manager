@@ -4,12 +4,20 @@
 <div class="page">
   <div class="page-head">
     <h1>异常公司（待人工处理）</h1>
-    <div class="sub">录入的已售公司在四库平台（hngcjs.hnjs.henan.gov.cn）查不到任何信息时，会自动收纳到这里并移出正常公司列表，不参与日常批量查询；请管理员人工核实后选择「重新查询」「恢复为正常」或「删除」。</div>
+    <div class="sub">录入的已售公司在四库平台（hngcjs.hnjs.henan.gov.cn）查不到任何信息，或查询电话时发现「工商已注销」，会自动收纳到这里并移出正常公司列表，不参与日常批量查询；请管理员人工核实后选择「重新查询」「恢复为正常」或「删除」。</div>
   </div>
 
   <div class="card" style="padding:12px 14px">
     <div class="toolbar">
       <input type="search" id="q" placeholder="搜索：信用代码 / 名称 / 备注" style="width:280px">
+      <label class="inline">每页显示
+        <select id="f-pagesize" title="公司信息列表每页显示条数（全局记住选择）">
+          <option value="50">50</option>
+          <option value="100">100</option>
+          <option value="200">200</option>
+          <option value="all">全部</option>
+        </select>
+      </label>
       <button class="btn primary" id="btn-search">查询</button>
       <span class="sep"></span>
       <button class="btn" id="btn-refresh-all">重新查询全部异常公司</button>
@@ -63,6 +71,10 @@
   var rowsById = {};
   var selected = new Set();
   var curJob = null, jobStop = null;
+  var PS = localStorage.getItem('qa_page_size') || '50';
+  if (['50', '100', '200', 'all'].indexOf(PS) < 0) PS = '50';
+  var psEl = document.getElementById('f-pagesize');
+  if (psEl) { psEl.value = PS; psEl.onchange = function () { PS = this.value; localStorage.setItem('qa_page_size', PS); load(); }; }
 
   function updateSelCount() {
     var el = document.getElementById('sel-count');
@@ -73,7 +85,7 @@
     var q = document.getElementById('q').value.trim();
     var summary = document.getElementById('summary');
     summary.textContent = '加载中…';
-    var params = new URLSearchParams({ abnormal: '1', page: '1', page_size: '500', sort: 'name' });
+    var params = new URLSearchParams({ abnormal: '1', page: '1', page_size: PS, sort: 'name' });
     if (q) params.set('q', q);
     var d;
     try { d = await QA.api('/api/admin/companies?' + params.toString()); }
@@ -107,7 +119,7 @@
     }
     document.getElementById('chk-all').checked = false;
     document.getElementById('chk-all-head').checked = false;
-    summary.innerHTML = '共 <b>' + d.total + '</b> 家异常公司（待管理员人工处理）';
+    summary.innerHTML = '共 <b>' + d.total + '</b> 家异常公司（待管理员人工处理）' + (PS === 'all' ? '，当前显示全部' : '，每页 ' + d.page_size + ' 条');
   }
 
   function selIds() { return Array.from(selected); }

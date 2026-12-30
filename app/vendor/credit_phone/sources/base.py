@@ -11,7 +11,7 @@ from ..browser import BrowserSession, LoadError
 from ..config import Config
 from ..detect import inspect_page
 from ..errors import BlockedError, LoginRequiredError, SourceUnavailable
-from ..extract import extract_name, extract_phones
+from ..extract import detect_business_status, extract_name, extract_phones
 from ..models import SourceResult
 
 log = logging.getLogger("credit_phone.source")
@@ -55,7 +55,13 @@ class BaseAdapter:
             candidates = self._find_detail_links(tab)
         if not candidates:
             if any(k in text for k in ("没有找到", "未找到", "暂无数据", "无相关", "查无")):
-                return SourceResult(source=self.name, status="notfound", elapsed_ms=int((time.time() - t0) * 1000))
+                return SourceResult(source=self.name, status="notfound", reg_status=detect_business_status(text, html) or None,
+                                    elapsed_ms=int((time.time() - t0) * 1000))
+            reg_st = detect_business_status(text, html)
+            if reg_st:
+                # 页面能识别出工商状态（如已注销）但无详情链接：按查无结果返回，同时带上工商状态
+                return SourceResult(source=self.name, status="notfound", reg_status=reg_st,
+                                    elapsed_ms=int((time.time() - t0) * 1000))
             self._dump(code, html, text)
             raise SourceUnavailable(self.name, "搜索页未解析到企业详情链接（页面结构可能变化，可在 config.json 打开 debug.dump_on_error 后把快照发来适配）")
 
@@ -73,6 +79,7 @@ class BaseAdapter:
                     source=self.name,
                     status="ok",
                     name=name,
+                    reg_status=detect_business_status(text, html) or None,
                     phones=phones,
                     url=tab.url or detail_url,
                     elapsed_ms=int((time.time() - t0) * 1000),

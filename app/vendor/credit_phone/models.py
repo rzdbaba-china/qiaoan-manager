@@ -13,6 +13,7 @@ class SourceResult:
     source: str
     status: str = "error"  # ok（查到了企业页面） / notfound（查无此企业） / error
     name: Optional[str] = None
+    reg_status: Optional[str] = None  # 工商登记状态：已注销 / 吊销 / 存续 …（页面未显示则空）
     phones: List[str] = field(default_factory=list)
     url: Optional[str] = None
     from_cache: bool = False

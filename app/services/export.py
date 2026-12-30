@@ -153,20 +153,24 @@ def detail_xlsx_bytes(detail: dict) -> bytes:
         ws3 = wb.create_sheet(label[:31])
         headers = [lb for _, lb in kind["columns"]]
         ws3.append(headers)
-        _width_map = {"name": 12, "gender": 7, "cert_category": 24, "post": 26, "title": 18,
-                      "cert_no": 28, "issuer": 28, "issue_date": 13, "valid_until": 13, "extra": 30}
+        _width_map = {"name": 12, "id_card": 22, "gender": 7, "cert_category": 24, "post": 26, "title": 18,
+                      "cert_no": 28, "issuer": 28, "issue_date": 13, "valid_until": 13,
+                      "other_dept_cert": 46, "extra": 30}
         _style_sheet(ws3, headers, [_width_map.get(col, 14) for col, _ in kind["columns"]])
         for p in arr:
             vals = []
             for col, _ in kind["columns"]:
                 if col == "extra":
                     vals.append(p.get("extra_text") or "")
+                elif col == "other_dept_cert":
+                    vals.append(p.get("other_dept_cert") or p.get("extra", {}).get("其他部门证书") or "")
                 else:
                     vals.append(p.get(col) or "")
             ws3.append(vals)
         for ri in range(2, ws3.max_row + 1):
             for ci in range(1, len(headers) + 1):
                 ws3.cell(row=ri, column=ci).font = BODY_FONT
+                ws3.cell(row=ri, column=ci).alignment = Alignment(wrap_text=True, vertical="center")
     wb.save(_bio := io.BytesIO())
     return _bio.getvalue()
 

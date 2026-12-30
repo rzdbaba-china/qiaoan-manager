@@ -30,6 +30,8 @@ qiaoan-manager/
 │  ├─ static/            # app.css / app.js
 │  └─ vendor/            # hnjz_company（详尽信息）、credit_phone（电话模块）
 ├─ main.py               # 启动脚本
+├─ README.md
+├─ CHANGELOG.md          # 需求背景、根因分析、方案取舍与验证记录
 ├─ requirements.txt / Dockerfile / docker-compose.yml / .dockerignore / .gitignore
 └─ 启动本机测试.bat       # Windows 一键本机测试（端口 8010，自动打开浏览器）
 ```
@@ -88,9 +90,12 @@ qiaoan-manager/
 
 ### 5. 电话查询（天眼查 / 企查查）
 - 复用 `app/vendor/credit_phone`，配置由系统设置生成（`data/credit_phone_config.json`）：数据源顺序、查到即停、每站最小/最大间隔、每 N 家长休息区间、每日上限、重试与退避、风控冷却、缓存有效期、webhook。
-- 结果写回公司「电话」「全部电话」「电话来源」「电话更新时间」；支持单查/批量查，任务形式运行。
-- 登录态：设置页显示企查查/天眼查是否已登录；「扫码登录」会启动无头浏览器打开登录页并把二维码截图到页面（Docker 内同样可用）；「检查登录态」为单次任务。
+- **热更新**：管理端保存电话设置后按配置内容比较并热替换引擎配置（不关闭浏览器会话、不清缓存）；电话任务不再缓存任务开始时的旧设置，修改每日上限/限速后当前任务下一家即生效。
+- **双源负载均衡**：`load_balance.enabled=true` 时按公司轮流选择企查查/天眼查为主源，主源查到电话即停；主源失败快速切另一家；连续失败的源指数冷却熔断；主源无号码自动用另一家兜底。
+- 结果写回公司「电话」「全部电话」「电话来源」「电话更新时间」；支持单查/批量查/任务中心「无电话号码获取」，任务形式运行。查询到工商已注销的公司会自动纳入异常公司并标注「工商已注销」。
+- 登录态：设置页显示企查查/天眼查是否已登录；「扫码登录」用无头浏览器打开登录页，自动识别并**裁切放大纯二维码（600×600）**在页面以大图展示；「检查登录态」为单次任务；企查查/天眼查各有独立「清除登录」按钮，只清对应平台 Cookie 与登录标记，不影响另一个平台，清除后可重新扫码。
 - 注意：企查查登录态与设备（浏览器 profile）绑定，容器内首次需在容器里扫码；天眼查可导入 `auth_cookies.json`。
+- 详细改动原因与验证记录见根目录 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ### 6. 备份与恢复
 - 备份 zip 内含 `qiaoan.db`（SQLite backup API 在线备份）、`settings.json`、`meta.json`；存于 `data/backups/qiaoan-backup-YYYYMMDD-HHMMSS.zip`，可在页面下载。

@@ -47,12 +47,14 @@ __all__ = [
     "lookup",
     "lookup_many",
     "check_login",
+    "clear_login",
     "get_auth_status",
     "add_login_expired_listener",
     "remove_login_expired_listener",
     "clear_login_expired_listeners",
     "get_engine",
     "configure",
+    "reload_config",
     "close",
     "login",
     "export_cookies",
@@ -87,6 +89,26 @@ def configure(config_path: Optional[str] = None) -> Engine:
                 pass
         _engine = None
         _config_path = config_path
+    return get_engine()
+
+
+def reload_config(config_path: Optional[str] = None) -> Engine:
+    """热更新配置：不关闭浏览器/缓存，只替换引擎与节流器的配置对象。
+
+    用于管理端修改限速、每日上限、负载均衡等设置后立即生效，正在执行中的单次查询
+    结束后后续查询直接用新配置，不会因为重建引擎而把登录浏览器会话关掉。
+    """
+    global _config_path
+    path = config_path or _config_path
+    new_cfg = load_config(path)
+    global _engine
+    with _engine_lock:
+        _config_path = path
+        eng = _engine
+    if eng is not None:
+        with eng._lock:
+            eng.cfg = new_cfg
+            eng.throttle.cfg = new_cfg
     return get_engine()
 
 
@@ -153,6 +175,11 @@ def check_login(sources: Optional[Sequence[str]] = None) -> dict:
     发现失效时会写入 auth_status.json、写错误日志、触发失效监听回调与 Webhook。
     """
     return get_engine().check_login(sources=sources)
+
+
+def clear_login(source: str) -> dict:
+    """清除指定数据源（qcc / tyc）的登录态，保留另一个数据源的登录态与查询缓存。"""
+    return get_engine().clear_login(source)
 
 
 def get_auth_status() -> dict:

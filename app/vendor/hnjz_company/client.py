@@ -205,18 +205,30 @@ def _clean_qualification(row: dict) -> dict:
 _IDCARD_RE = re.compile(r"^\d{17}[\dXx]$")
 
 
+def _idcard_display(value) -> str:
+    """身份证号取原值：平台给出完整 18 位时保留完整号码；平台本身只返回脱敏值时保持原样。"""
+    s = re.sub(r"\s+", "", str(value or ""))
+    if _IDCARD_RE.match(s):
+        return s.upper()
+    return s
+
+
 def _clean_three_person(row: dict, dept: str = "住建厅") -> dict:
     """清洗一条三类人员记录。
 
     dataType=0（住建厅核发）的 zsbh 是「豫建安X（年）编号」；
-    dataType=1（其他部门/培训机构核发）的 zsbh 实际填的是 18 位身份证号，
-    不能当证书编号展示或落库，统一置空（不写入任何字段）。
+    dataType=1（其他部门/培训机构核发）的 zsbh 实际填的是 18 位完整身份证号，
+    不能当证书编号展示或落库，统一置空，但完整身份证号转到 id_card 字段保留
+    （优先于平台 sfzh 字段里可能已经脱敏的值）。
     """
     cert_no = str(row.get("zsbh") or "").strip()
-    if dept != "住建厅" and _IDCARD_RE.match(cert_no):
+    full_id = cert_no if _IDCARD_RE.match(cert_no) else ""
+    id_raw = full_id or str(row.get("sfzh") or "").strip()
+    if dept != "住建厅" and full_id:
         cert_no = ""
     return {
         "name": row.get("xm"),
+        "id_card": _idcard_display(id_raw),
         "gender": row.get("xb"),
         "cert_category": row.get("zslx"),
         "post": row.get("zw"),
@@ -235,10 +247,13 @@ def _merge_three_lists(rows_0: list, rows_1: list) -> list:
     """合并住建厅（dataType=0）与其他部门（dataType=1）两份三类人员名单。
 
     同一人可能同时持有住建厅安管证（豫建安…）和其他部门核发的证书，
-    平台接口会各返回一条；直接拼接就会显示成两个人（重复）。
-    这里按「姓名 + 脱敏身份证号」判断为同一人：以住建厅记录为主行，
-    其他部门证书记入该行 other_certs（页面/表格的「其他」列展示），
-    不再单独成行；只在其他部门名单里出现的人保留一行（dept=其他部门）。
+    平台接口把它放在两个名单里各返回一条，直接拼接就会显示成两个人（重复）。
+    这里按「姓名 + 身份证号」判断为同一人，做**字段级整合**而不是简单丢掉一条：
+      - 以住建厅记录为主行；主行空缺的字段（性别/职称/岗位/发证日期/有效期至/发证单位等）
+        用其他部门记录补全（主行已有值不覆盖）；
+      - 其他部门证书与主证不同的信息（类别、岗位、发证日期、有效期至、发证单位）完整
+        保留在该行 other_certs 里（页面/Excel 的「其他部门证书」列展示，不丢信息）；
+      - 只在其他部门名单里出现的人保留一行（dept=其他部门），证书编号若为身份证号则置空。
     """
     primary = [_clean_three_person(r, dept="住建厅") for r in (rows_0 or [])]
     index: dict = {}
@@ -250,6 +265,7 @@ def _merge_three_lists(rows_0: list, rows_1: list) -> list:
         index[_k(r)] = i
         by_name.setdefault((r.get("xm") or "").strip(), i)
     extra_rows: list[dict] = []
+    fill_fields = ("id_card", "gender", "title", "cert_category", "post", "issue_date", "valid_until", "issuer")
     for r in (rows_1 or []):
         c = _clean_three_person(r, dept="其他部门")
         nm = (r.get("xm") or "").strip()
@@ -258,14 +274,30 @@ def _merge_three_lists(rows_0: list, rows_1: list) -> list:
         if pi is None and key[1] == "":
             pi = by_name.get(nm)
         if pi is not None:
-            primary[pi]["other_certs"].append({
+            main = primary[pi]
+            cert = {
+                "dept": "其他部门",
                 "cert_category": c.get("cert_category") or "",
                 "post": c.get("post") or "",
                 "issuer": c.get("issuer") or "",
                 "issue_date": c.get("issue_date") or "",
                 "valid_until": c.get("valid_until") or "",
-            })
+            }
+            # 同一本其他部门证书不重复追加
+            if cert not in main["other_certs"]:
+                main["other_certs"].append(cert)
+            # 不重复信息互补：主行缺的字段用其他部门记录补上
+            for f in fill_fields:
+                if not main.get(f) and c.get(f):
+                    main[f] = c[f]
+            # 身份证号：若其他部门记录带完整 18 位，优先使用完整号码覆盖住建厅的脱敏值
+            if c.get("id_card") and _IDCARD_RE.match(str(c.get("id_card"))):
+                main["id_card"] = c["id_card"]
+            if c.get("is_legal_rep"):
+                main["is_legal_rep"] = True
+            main["merged_from"] = "住建厅+其他部门"
         else:
+            c["merged_from"] = "仅其他部门"
             extra_rows.append(c)
     return primary + extra_rows
 

@@ -17,6 +17,14 @@ DEFAULTS: Dict[str, Any] = {
     # 数据源查询顺序：先企查查，后天眼查；查到电话即停止（少查一次 = 少一次被封风险）
     "sources": ["qcc", "tyc"],
     "stop_on_first_phone": True,
+    # 双源负载均衡：按公司轮流选主源，主源查到电话即停；主源无结果/出错自动切另一家。
+    # 某源连续失败时按指数冷却跳过，避免每次都在坏源上重试拖慢整批任务。
+    "load_balance": {
+        "enabled": True,
+        "fail_cooldown": 300,      # 首次失败冷却（秒），之后 600/1200/... 封顶 max_cooldown
+        "max_cooldown": 3600,
+        "login_cooldown": 1800,    # 登录态失效冷却（秒），需人工重新扫码
+    },
     "cache": {
         "enabled": True,
         "ttl_success_days": 30,   # 查到电话/企业信息的缓存天数

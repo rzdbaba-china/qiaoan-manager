@@ -203,6 +203,29 @@ def abnormal_count() -> int:
         return conn.execute("SELECT COUNT(*) c FROM companies WHERE COALESCE(is_abnormal,0)=1").fetchone()["c"]
 
 
+def mark_abnormal(cid: int, reason: str) -> bool:
+    """把公司纳入「异常公司」并标注原因（例如电话查询发现工商已注销）。"""
+    now = config.now_str()
+    with db.get_db() as conn:
+        cur = conn.execute(
+            "UPDATE companies SET is_abnormal=1, abnormal_reason=?, "
+            "abnormal_at=CASE WHEN COALESCE(abnormal_at,'')='' THEN ? ELSE abnormal_at END, updated_at=? WHERE id=?",
+            (reason, now, now, cid),
+        )
+        return cur.rowcount > 0
+
+
+def no_phone_companies() -> list[dict]:
+    """正常公司中尚未获取到电话号码的公司（用于任务中心「无电话号码获取」）。"""
+    with db.get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, credit_code, name, phone, phones FROM companies "
+            "WHERE COALESCE(is_abnormal,0)=0 AND TRIM(COALESCE(phone,''))='' AND TRIM(COALESCE(phones,''))='' "
+            "ORDER BY id"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def vip_alerts(settings: Optional[dict] = None) -> dict:
     """主页 VIP 客户组提醒：
     1) 异常名单命中 VIP 客户组；
@@ -350,8 +373,16 @@ def sort_rows(rows: list[dict], sort: str = "") -> list[dict]:
 
 
 def paginate(rows: list[dict], page: int = 1, page_size: int = 50) -> dict:
+    """分页；page_size<=0 表示「全部」（单页展示全部记录）。"""
     page = max(1, int(page or 1))
-    page_size = max(1, min(500, int(page_size or 50)))
+    try:
+        ps = int(page_size)
+    except Exception:
+        ps = 50
+    total = len(rows)
+    if ps <= 0:
+        return {"items": rows, "total": total, "page": 1, "page_size": max(1, total), "pages": 1, "all": True}
+    page_size = min(100000, ps)
     total = len(rows)
     pages = max(1, (total + page_size - 1) // page_size)
     if page > pages:

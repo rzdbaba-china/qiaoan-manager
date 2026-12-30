@@ -81,10 +81,10 @@ PERSON_KINDS: list[dict] = [
     {
         "key": "three_types", "label": "三类人员",
         "columns": [
-            ("name", "姓名"), ("gender", "性别"), ("cert_category", "类别"),
+            ("name", "姓名"), ("id_card", "身份证号"), ("gender", "性别"), ("cert_category", "类别"),
             ("post", "岗位 / 安全资质类别"), ("title", "职称"), ("cert_no", "证书编号"),
             ("issue_date", "发证日期"), ("valid_until", "有效期至"), ("issuer", "发证单位"),
-            ("extra", "其他"),
+            ("other_dept_cert", "其他部门证书"), ("extra", "备注"),
         ],
     },
     {

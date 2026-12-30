@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -65,11 +66,97 @@ def _drop_cookie_file_source(cfg, source: str) -> None:
         log.exception("清理 auth_cookies.json 中 %s 的旧 Cookie 失败（忽略）", source)
 
 
+def clear_profile_cookies(cfg, source: str) -> int:
+    """删除专用浏览器 profile 中某个数据源的 Cookie（另一个数据源不受影响）。
+
+    必须先关闭该 profile 的浏览器再调用，否则 Chromium 可能把内存里的 Cookie 写回磁盘。
+    同时兼容旧版 Default/Cookies 与新版 Default/Network/Cookies 路径。
+    """
+    dom = COOKIE_DOMAIN.get(source)
+    if not dom:
+        return 0
+    profile_dir = cfg.resolve_data_path(cfg.get("browser.profile_dir", "browser_profile"))
+    candidates = [
+        profile_dir / "Default" / "Cookies",
+        profile_dir / "Default" / "Network" / "Cookies",
+        profile_dir / "Network" / "Cookies",
+    ]
+    total = 0
+    for p in candidates:
+        if not p.exists():
+            continue
+        try:
+            conn = sqlite3.connect(str(p), timeout=10)
+            try:
+                cur = conn.execute(
+                    "DELETE FROM cookies WHERE host_key = ? OR host_key LIKE ?",
+                    (dom, "%." + dom),
+                )
+                total += max(0, cur.rowcount or 0)
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception:
+            log.exception("清理 %s Cookie 数据库失败（%s）", source, p)
+    return total
+
+
 def _mark_login_ok(cfg, source: str) -> None:
     from . import notify
 
     notify.mark_valid(cfg, source)
     _drop_cookie_file_source(cfg, source)
+
+
+def _crop_qr_image(src: str, dst: str, size: int = 600, quiet: int = 48) -> bool:
+    """从整页截图中定位二维码，裁掉页面背景并放大为 600x600 纯二维码图。
+
+    登录页整页截图里二维码只有约 180px，网页展示时还会被缩小，手机上很难扫。
+    使用 OpenCV 在截图中自动识别二维码四个定位点（不依赖页面 DOM，页面改版也能用），
+    裁剪后二值化并用最近邻放大，四周保留标准白色静区，扫描成功率更高。
+    识别失败返回 False，调用方退回整页截图。
+    """
+    try:
+        import cv2  # ddddocr 依赖 opencv-python-headless，容器内已安装
+        import numpy as np
+    except Exception as e:  # pragma: no cover
+        log.warning("未安装 OpenCV，无法裁切放大二维码，退回整页截图：%s", e)
+        return False
+    try:
+        data = np.fromfile(str(src), dtype=np.uint8)
+        img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        if img is None:
+            return False
+        detector = cv2.QRCodeDetector()
+        ok, pts = detector.detect(img)
+        if not ok or pts is None:
+            return False
+        pts = pts.reshape(-1, 2)
+        x0, y0 = pts.min(axis=0)
+        x1, y1 = pts.max(axis=0)
+        pad = 6
+        h_img, w_img = img.shape[:2]
+        x0 = max(0, int(x0) - pad)
+        y0 = max(0, int(y0) - pad)
+        x1 = min(w_img, int(x1) + pad)
+        y1 = min(h_img, int(y1) + pad)
+        crop = img[y0:y1, x0:x1]
+        if crop.size == 0:
+            return False
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        side = max(64, size - 2 * quiet)
+        big = cv2.resize(bw, (side, side), interpolation=cv2.INTER_NEAREST)
+        canvas = np.full((size, size), 255, dtype=np.uint8)
+        canvas[quiet:quiet + side, quiet:quiet + side] = big
+        ok_enc, buf = cv2.imencode(".png", canvas)
+        if not ok_enc:
+            return False
+        buf.tofile(str(dst))
+        return True
+    except Exception:
+        log.exception("裁切放大二维码失败，退回整页截图")
+        return False
 
 
 def login(
@@ -84,7 +171,8 @@ def login(
     """扫码登录并保存登录态。
 
     - 默认：本机打开可见浏览器窗口，扫码/短信登录；
-    - qr_out 指定路径（Docker/无桌面）：无头模式运行，把登录页截图（含二维码）写到该文件，
+    - qr_out 指定路径（Docker/无桌面）：无头模式运行，先截全页，再用 OpenCV 自动识别并
+      裁切出纯二维码，二值化放大到 600x600 写到该文件（识别失败则退回整页截图），
       用户从宿主机打开图片扫码；截图更新间隔由 auth.qr_refresh_seconds 控制（默认 15 秒，
       间隔内不重写图片，避免过于频繁地覆盖文件）。
     """
@@ -119,8 +207,18 @@ def login(
                 now = time.time()
                 if now - last_shot >= refresh:
                     try:
-                        tab.get_screenshot(path=str(tmp))
-                        os.replace(tmp, qr_path)
+                        raw = tmp.with_name(tmp.name + ".raw.png")
+                        tab.get_screenshot(path=str(raw))
+                        if _crop_qr_image(str(raw), str(tmp)):
+                            # 二维码裁切放大成功：页面只展示纯二维码大图，不再展示整页截图
+                            os.replace(tmp, qr_path)
+                        else:
+                            os.replace(raw, qr_path)
+                        try:
+                            if raw.exists():
+                                raw.unlink()
+                        except Exception:
+                            pass
                         last_shot = now
                     except Exception as e:
                         log.warning("保存登录二维码截图失败：%s", e)

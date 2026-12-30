@@ -106,23 +106,34 @@ def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
             if r.get("is_legal_rep"):
                 extra["法定代表人"] = "是"
             if r.get("dept") == "其他部门":
-                extra["证书来源"] = "其他部门核发（非住建厅安管证）"
+                extra["证书来源"] = "仅其他部门核发（非住建厅安管证）"
             oc = r.get("other_certs") or []
+            other_text = ""
             if oc:
                 parts = []
                 for o in oc:
-                    seg = "%s %s" % (o.get("cert_category") or "", o.get("post") or "")
-                    seg = seg.strip()
-                    dates = " 至 ".join(x for x in (o.get("issue_date"), o.get("valid_until")) if x)
+                    cat = (o.get("cert_category") or "").strip()
+                    post = (o.get("post") or "").strip()
+                    head = " ".join(x for x in (cat, post) if x)
+                    dates = " 至 ".join(x for x in (_fmt_date(o.get("issue_date")), _fmt_date(o.get("valid_until"))) if x)
+                    seg = head
                     if dates:
                         seg += "（%s）" % dates
                     if o.get("issuer"):
                         seg += " %s" % o["issuer"]
-                    parts.append("另持其他部门证书：" + seg.strip())
-                extra["其他部门证书"] = "；".join(parts)
+                    parts.append(seg.strip())
+                other_text = "；".join(parts)
+                extra["其他部门证书"] = other_text
+            if r.get("merged_from") == "住建厅+其他部门":
+                extra["整合说明"] = "同人两份名单记录已整合为一行（主证为住建厅安管证）"
+            # 身份证号：有完整 18 位则保留完整号码；平台只返回脱敏值时保持平台原值
+            id_card = r.get("id_card") or ""
+            if id_card:
+                extra["身份证号"] = id_card
             out.append({
                 "seq": i,
                 "name": r.get("name") or "",
+                "id_card": id_card,
                 "gender": r.get("gender") or "",
                 "cert_category": r.get("cert_category") or "",
                 "post": r.get("post") or "",
@@ -131,6 +142,7 @@ def normalize_persons(kind: str, rows: list[dict]) -> list[dict]:
                 "issuer": r.get("issuer") or "",
                 "issue_date": _fmt_date(r.get("issue_date")),
                 "valid_until": _fmt_date(r.get("valid_until")),
+                "other_dept_cert": other_text,
                 "extra": extra,
             })
             continue
@@ -343,7 +355,14 @@ def get_detail(cid: int) -> Optional[dict]:
         except Exception:
             extra = {}
         d["extra"] = extra
-        d["extra_text"] = "；".join(f"{k}:{v}" for k, v in extra.items() if v not in (None, ""))
+        if d.get("kind") == "three_types":
+            # 「其他部门证书」「身份证号」单独成列展示（身份证号只存脱敏形式），备注列只放其余说明
+            d["other_dept_cert"] = str(extra.get("其他部门证书") or "")
+            d["id_card"] = str(extra.get("身份证号") or "")
+            rest = {k: v for k, v in extra.items() if k not in ("其他部门证书", "身份证号") and v not in (None, "")}
+            d["extra_text"] = "；".join(f"{k}:{v}" for k, v in rest.items())
+        else:
+            d["extra_text"] = "；".join(f"{k}:{v}" for k, v in extra.items() if v not in (None, ""))
         persons.setdefault(d["kind"], []).append(d)
     data = None
     if det:

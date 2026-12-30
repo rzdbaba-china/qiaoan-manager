@@ -110,6 +110,22 @@ def mark_valid(cfg: Config, source: str) -> None:
         log.info("[%s] 登录态已恢复正常", source)
 
 
+def mark_cleared(cfg: Config, source: str, message: str = "已手动清除登录，请重新扫码登录") -> None:
+    """记录用户主动清除登录（不触发失效告警/Webhook）。"""
+    with _state_lock:
+        data = _load(cfg)
+        prev = data.get(source) or {}
+        data[source] = {
+            "valid": False,
+            "checked_at": time.time(),
+            "message": message,
+            "alerted": False,
+            "last_alert_at": prev.get("last_alert_at", 0),
+        }
+        _save(cfg, data)
+    log.info("[%s] %s", source, message)
+
+
 def mark_invalid(cfg: Config, source: str, message: str) -> bool:
     """记录登录态失效；达到通知条件时触发监听回调 + Webhook + 日志。
 

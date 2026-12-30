@@ -305,6 +305,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         # 天眼查/企查查查电话模块配置（对应 credit_phone config.json）
         "sources": ["qcc", "tyc"],
         "stop_on_first_phone": True,
+        "load_balance": True,           # 双源轮询负载均衡 + 失败自动切换/熔断
         "headless": None,               # None=自动（Windows 有头，Linux 无头）
         "cache_ttl_success_days": 30,
         "cache_ttl_empty_days": 3,

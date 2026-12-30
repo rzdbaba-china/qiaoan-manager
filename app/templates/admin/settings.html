@@ -188,9 +188,10 @@
             <label><input type="checkbox" class="ph-src" value="qcc" {% if 'qcc' in settings.phone.sources %}checked{% endif %}> 企查查</label>
             <label><input type="checkbox" class="ph-src" value="tyc" {% if 'tyc' in settings.phone.sources %}checked{% endif %}> 天眼查</label>
           </div>
-          <div class="desc">两家按顺序查询：先查第一个，查到电话后若勾选下方项则不再查第二家</div>
+          <div class="desc">开启负载均衡后：按公司轮流选企查查 / 天眼查作为主源，查到电话即停止；主源无号码或失败时自动切另一家兜底，失败源会自动冷却</div>
         </div>
-        <div class="form-row check"><input type="checkbox" id="ph-stop" data-key="stop_on_first_phone" data-type="bool" {% if settings.phone.stop_on_first_phone %}checked{% endif %}><label for="ph-stop">查到第一个电话即停止（推荐）</label></div>
+        <div class="form-row check"><input type="checkbox" id="ph-lb" data-key="load_balance" data-type="bool" {% if settings.phone.load_balance %}checked{% endif %}><label for="ph-lb">企查查 / 天眼查负载均衡（推荐，速度约翻倍）</label></div>
+        <div class="form-row check"><input type="checkbox" id="ph-stop" data-key="stop_on_first_phone" data-type="bool" {% if settings.phone.stop_on_first_phone %}checked{% endif %}><label for="ph-stop">单源模式：查到第一个电话即停止（推荐）</label></div>
         <div class="form-row">
           <label>浏览器模式</label>
           <select data-key="headless" data-type="nullable_bool">
@@ -232,6 +233,8 @@
         <button class="btn" id="ph-check">检查登录态</button>
         <button class="btn blue" id="ph-login-qcc">扫码登录 · 企查查</button>
         <button class="btn blue" id="ph-login-tyc">扫码登录 · 天眼查</button>
+        <button class="btn danger" id="ph-logout-qcc">清除登录 · 企查查</button>
+        <button class="btn danger" id="ph-logout-tyc">清除登录 · 天眼查</button>
         <button class="btn small ghost" id="ph-refresh">刷新状态</button>
       </div>
       <div id="ph-login-box" class="mt12" style="display:none">
@@ -239,7 +242,7 @@
         <div class="qr-box">
           <img id="ph-qr" alt="登录二维码" style="display:none">
           <div class="small muted" style="max-width:300px;line-height:1.8">
-            1. 点击「扫码登录」后，系统用浏览器打开该平台登录页并截取二维码在此显示；<br>
+            1. 点击「扫码登录」后，系统用浏览器打开该平台登录页，自动识别并裁切放大纯二维码（600×600，页面按大图显示）；<br>
             2. 用对应手机 App 扫码并确认登录；<br>
             3. 登录成功后浏览器登录态会保存在数据目录（data/credit_phone），后续查电话自动复用；<br>
             4. 若二维码过期，重新点击对应登录按钮即可。
@@ -352,12 +355,13 @@
 
   // ---------- 电话状态 / 扫码登录 ----------
   var loginPoll = null;
-  function srcPill(label, e) {
-    if (!e) return '<span class="pill gray">' + label + '：未知</span>';
+  function srcPill(label, e, src) {
+    var btn = src ? ' <button class="btn small danger" data-ph-logout="' + src + '">清除登录</button>' : '';
+    if (!e) return '<span class="pill gray">' + label + '：未知</span>' + btn;
     var v = e.valid;
     var cls = v === true ? 'green' : (v === false ? 'red' : 'gray');
     var txt = v === true ? '已登录' : (v === false ? '未登录/已失效' : '未检查');
-    return '<span class="pill ' + cls + '">' + label + '：' + txt + '</span>' +
+    return '<span class="pill ' + cls + '">' + label + '：' + txt + '</span>' + btn +
       (e.checked_at ? ' <span class="small muted">检查于 ' + QA.esc(e.checked_at) + (e.message ? '（' + QA.esc(e.message) + '）' : '') + '</span>' : '');
   }
 
@@ -367,7 +371,7 @@
       var d = await QA.api('/api/admin/phone/status');
       if (d.error) { box.innerHTML = '<span class="pill red">模块加载失败</span> <span class="small muted">' + QA.esc(d.error) + '</span>'; return; }
       var a = d.auth || {};
-      box.innerHTML = srcPill('企查查', a.qcc) + '　' + srcPill('天眼查', a.tyc) +
+      box.innerHTML = srcPill('企查查', a.qcc, 'qcc') + '　' + srcPill('天眼查', a.tyc, 'tyc') +
         '<div class="small muted mt8">数据目录：' + QA.esc(d.data_dir || '—') + '　模块版本：' + QA.esc(d.version || '—') +
         (d.cache && d.cache.entries !== undefined ? '　缓存：' + d.cache.entries + ' 条' : '') + '</div>';
       // 登录进度
@@ -375,7 +379,7 @@
       var lbox = document.getElementById('ph-login-box');
       if (st && st.source) {
         lbox.style.display = 'block';
-        var stTxt = { running: '正在进行中…', done: '登录成功', failed: '登录失败', timeout: '超时未扫码', cancelled: '已取消' }[st.status] || st.status;
+        var stTxt = { running: '正在进行中…', done: '登录成功', failed: '登录失败', timeout: '超时未扫码', cancelled: '已取消', cleared: '已清除登录' }[st.status] || st.status;
         document.getElementById('ph-login-text').innerHTML = '<b>' + (st.source === 'qcc' ? '企查查' : '天眼查') + '</b> 扫码登录状态：<span class="pill ' + (st.status === 'done' ? 'green' : (st.status === 'failed' || st.status === 'timeout' ? 'red' : 'blue')) + '">' + QA.esc(stTxt) + '</span> ' +
           '<span class="small muted">' + QA.esc(st.message || '') + '</span>';
         var img = document.getElementById('ph-qr');
@@ -417,6 +421,22 @@
   }
   document.getElementById('ph-login-qcc').onclick = function () { startLogin('qcc'); };
   document.getElementById('ph-login-tyc').onclick = function () { startLogin('tyc'); };
+  async function clearLogin(src) {
+    var name = src === 'qcc' ? '企查查' : '天眼查';
+    if (!(await QA.confirmBox('确定清除「' + name + '」的登录状态吗？\n清除后该平台需要重新扫码登录，另一个平台不受影响。\n如果正在查询电话，可能因登录失效而中断。', '清除登录'))) return;
+    try {
+      var r = await QA.api('/api/admin/phone/clear-login', { method: 'POST', body: { source: src } });
+      QA.toast(r.message || ('已清除' + name + '登录状态'), 'success');
+      refreshPhoneStatus();
+    } catch (e) { QA.toast(e.message, 'error'); }
+  }
+  document.getElementById('ph-logout-qcc').onclick = function () { clearLogin('qcc'); };
+  document.getElementById('ph-logout-tyc').onclick = function () { clearLogin('tyc'); };
+  document.getElementById('ph-status-box').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-ph-logout]');
+    if (!b) return;
+    clearLogin(b.getAttribute('data-ph-logout'));
+  });
 
   // ---------- 账号管理 ----------
   async function loadUsers() {

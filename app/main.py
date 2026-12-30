@@ -289,11 +289,20 @@ def api_admin_companies(request: Request):
         qp.pop("abnormal", None)
     try:
         page = int(qp.get("page") or 1)
-        page_size = int(qp.get("page_size") or 0)
     except Exception:
-        page, page_size = 1, 0
+        page = 1
+    raw_ps = str(qp.get("page_size") or "").strip().lower()
+    if raw_ps in ("all", "全部"):
+        page_size = 0  # 0 = 全部（不分页）
+    elif raw_ps:
+        try:
+            page_size = int(raw_ps)
+        except Exception:
+            page_size = 0
+    else:
+        page_size = 0
     rows, settings = _filtered_admin_rows(qp)
-    if not page_size:
+    if not raw_ps:
         page_size = int(settings["display"].get("admin_page_size") or 50)
     pg = companies.paginate(rows, page, page_size)
     cols = [c for c in settings["display"]["admin_columns"] if c in fields.FIELDS] or fields.ADMIN_DEFAULT_COLUMNS
@@ -463,7 +472,8 @@ def api_admin_export(request: Request):
 # ---------------------------------------------------------------------------
 @app.post("/api/admin/companies/{cid}/detail")
 async def api_admin_detail_start(cid: int, request: Request):
-    user = _require_admin(request)
+    # 管理端与客户端均可获取/重新获取公司详尽信息
+    user = _require_staff(request)
     comp = companies.get_company(cid)
     if not comp:
         raise HTTPException(404, "公司不存在")
@@ -473,7 +483,7 @@ async def api_admin_detail_start(cid: int, request: Request):
                              "active_job_id": (aj or {}).get("id"), "job": jobs.get_job(aj["id"]) if aj else None}, status_code=409)
     res = jobs.create_job("detail", "获取详尽信息：%s" % (comp.get("name") or comp["credit_code"]),
                           {"company_id": cid}, [(f"id:{cid}", comp.get("name") or comp["credit_code"])], created_by=user["username"])
-    db.audit(user["username"], "admin", "start_detail", "#%d %s" % (cid, comp.get("name")), security.client_ip(request))
+    db.audit(user["username"], user.get("role") or "", "start_detail", "#%d %s" % (cid, comp.get("name")), security.client_ip(request))
     return {"ok": True, "job_id": res["id"], "message": "已开始获取详尽信息（约 15~25 秒）"}
 
 
@@ -518,13 +528,13 @@ def api_admin_detail_xlsx(cid: int, request: Request):
 @app.get("/api/admin/companies/{cid}/detail.html")
 def api_admin_detail_html(cid: int, request: Request, download: int = 0):
     """按「四库信息模板（企业信息页）」输出的完整 HTML：基本信息 + 资质 + 五类人员表格。"""
-    user = _require_admin(request)
+    user = _require_admin(request) if download else _require_staff(request)
     det = detail.get_detail(cid)
     if not det or not det.get("fetched_at"):
         raise HTTPException(404, "尚未获取详尽信息")
     html = detail.render_company_html(det)
     comp = det["company"]
-    db.audit(user["username"], "admin", "view_detail_html", "#%d %s" % (cid, comp.get("name")), security.client_ip(request))
+    db.audit(user["username"], user.get("role") or "", "view_detail_html", "#%d %s" % (cid, comp.get("name")), security.client_ip(request))
     if download:
         fname = "%s_企业信息页_%s.html" % ((comp.get("name") or comp["credit_code"]).replace("/", "_"), datetime.now().strftime("%Y%m%d"))
         return Response(content=html.encode("utf-8"), media_type="text/html; charset=utf-8", headers=_download_headers(fname))
@@ -955,6 +965,21 @@ async def api_admin_phone_login(request: Request):
     return res
 
 
+@app.post("/api/admin/phone/clear-login")
+async def api_admin_phone_clear_login(request: Request):
+    user = _require_admin(request)
+    data = await _json_body(request)
+    src = (data.get("source") or "").strip().lower()
+    if src not in ("qcc", "tyc"):
+        return JSONResponse({"ok": False, "message": "数据源只能是 qcc 或 tyc"}, status_code=400)
+    res = phone.clear_login(src)
+    db.audit(user["username"], "admin", "phone_clear_login", "%s %s" % (src, "ok" if res.get("ok") else "failed"),
+             security.client_ip(request))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=500)
+    return res
+
+
 @app.get("/api/admin/phone/qr/{source}")
 def api_admin_phone_qr(request: Request, source: str):
     _require_admin(request)
@@ -1018,6 +1043,26 @@ async def api_admin_company_phone_batch(request: Request):
     return {"ok": True, "job_id": res["id"], "message": "已创建电话查询任务 #%d：%d 家" % (res["id"], len(items))}
 
 
+@app.post("/api/admin/company-phone/refresh-missing")
+async def api_admin_company_phone_missing(request: Request):
+    """任务中心：为所有「无电话号码」的正常公司发起电话查询任务。"""
+    user = _require_admin(request)
+    rows = companies.no_phone_companies()
+    if not rows:
+        return JSONResponse({"ok": False, "message": "当前没有缺少电话号码的正常公司"}, status_code=400)
+    if jobs.has_running("phone"):
+        aj = jobs.active_job("phone")
+        return JSONResponse({"ok": False, "message": "已有电话查询任务在进行中（#%s），请先等待完成或取消" % (aj or {}).get("id"),
+                             "active_job_id": (aj or {}).get("id")}, status_code=409)
+    data = await _json_body(request)
+    items = [(f"id:{r['id']}", r.get("name") or r["credit_code"]) for r in rows]
+    res = jobs.create_job("phone", "无电话号码公司获取（%d 家）" % len(items),
+                          {"sources": data.get("sources") or None, "refresh": bool(data.get("refresh")), "scope": "no_phone"},
+                          items, created_by=user["username"])
+    db.audit(user["username"], "admin", "start_phone_missing", "%d 家 #%s" % (len(items), res["id"]), security.client_ip(request))
+    return {"ok": True, "job_id": res["id"], "message": "已创建无电话号码获取任务 #%d：%d 家" % (res["id"], len(items))}
+
+
 # ---------------------------------------------------------------------------
 # 客户端 API（只返回重要字段 + 电话）
 # ---------------------------------------------------------------------------
@@ -1039,10 +1084,16 @@ def api_client_companies(request: Request):
     rows = sorted(rows, key=lambda r: (r.get("name") or "~"))
     try:
         page = int(qp.get("page") or 1)
-        page_size = int(qp.get("page_size") or 20)
     except Exception:
-        page, page_size = 1, 20
-    page_size = max(1, min(100, page_size))
+        page = 1
+    raw_ps = str(qp.get("page_size") or "20").strip().lower()
+    if raw_ps in ("all", "全部", "0"):
+        page_size = 0
+    else:
+        try:
+            page_size = max(1, int(raw_ps))
+        except Exception:
+            page_size = 20
     pg = companies.paginate(rows, page, page_size)
     # 严格白名单输出：只包含客户端可见的重要字段 + 电话
     items = []

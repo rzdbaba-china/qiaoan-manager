@@ -475,13 +475,14 @@ def _run_detail(job_id: int, params: dict) -> None:
 # ---------------------------------------------------------------------------
 def _run_phone(job_id: int, params: dict) -> None:
     from . import companies, phone
-    settings = db.get_settings()
+    # 不在此处缓存 settings：每家公司在 lookup 时由 phone.get_module 读取最新设置，
+    # 这样管理端修改每日上限/限速后，正在运行或暂停后继续的电话任务也会立即生效。
     sources = params.get("sources") or None
     refresh = bool(params.get("refresh"))
     with db.get_db() as conn:
         items = [dict(r) for r in conn.execute("SELECT * FROM job_items WHERE job_id=? ORDER BY id", (job_id,)).fetchall()]
     total = len(items)
-    done = ok_n = fail_n = 0
+    done = ok_n = fail_n = dereg_n = 0
     for it in items:
         if it["status"] != "pending":
             done += 1
@@ -496,7 +497,7 @@ def _run_phone(job_id: int, params: dict) -> None:
             code = ref[5:]
             _set_job(job_id, current=code, message="正在查询电话：%s（两站有节流，可能较慢）" % code)
             job_log(job_id, "开始查询电话：%s" % code)
-            res = phone.lookup(code, sources=sources, refresh=refresh, settings=settings)
+            res = phone.lookup(code, sources=sources, refresh=refresh)
             done += 1
             if res.get("ok"):
                 ok_n += 1
@@ -518,23 +519,36 @@ def _run_phone(job_id: int, params: dict) -> None:
         label = comp.get("name") or comp["credit_code"]
         _set_job(job_id, current="%s %s" % (comp["credit_code"], label), message="正在查询电话：%s（两站有节流，可能较慢）" % label)
         job_log(job_id, "开始查询电话：%s %s" % (comp["credit_code"], label))
-        res = phone.lookup(comp["credit_code"], sources=sources, refresh=refresh, settings=settings)
+        res = phone.lookup(comp["credit_code"], sources=sources, refresh=refresh)
+        dereg = bool(res.get("deregistered")) or ("注销" in str(res.get("reg_status") or ""))
+        if dereg:
+            # 查询电话发现公司工商已注销：拉入异常公司并标注原因
+            companies.mark_abnormal(cid, "工商已注销")
+            dereg_n += 1
+            job_log(job_id, "发现工商已注销：%s（%s），已纳入异常公司并标注「工商已注销」" % (comp["credit_code"], label))
         ok = phone.apply_phone_result(cid, res)
         done += 1
         if ok:
             ok_n += 1
             st = "ok"
             msg = "电话：%s（%s）" % (res.get("phones_joined"), res.get("phone_source") or "未知来源")
+            if dereg:
+                msg += "；工商已注销，已纳入异常公司"
         else:
             fail_n += 1
             st = "fail"
-            msg = res.get("error") or "未查到电话"
+            if dereg:
+                msg = "工商已注销，已纳入异常公司（异常公司 → 标注：工商已注销）"
+            else:
+                msg = res.get("error") or "未查到电话"
         with db.get_db() as conn:
             conn.execute("UPDATE job_items SET status=?, message=?, updated_at=? WHERE job_id=? AND ref=?",
                          (st, msg[:300], config.now_str(), job_id, ref))
         _set_job(job_id, done=done, ok_count=ok_n, fail_count=fail_n, message="%d/%d 完成（成功 %d，失败 %d）" % (done, total, ok_n, fail_n))
         job_log(job_id, "[%d/%d] %s → %s" % (done, total, label, msg))
     msg = "电话查询完成：成功 %d，失败 %d" % (ok_n, fail_n)
+    if dereg_n:
+        msg += "；发现工商已注销 %d 家，已纳入异常公司" % dereg_n
     _set_job(job_id, status="done", message=msg, current="", finished_at=config.now_str())
     job_log(job_id, msg)
     db.notify("phone", "电话查询任务完成", msg, "success" if fail_n == 0 else "info")

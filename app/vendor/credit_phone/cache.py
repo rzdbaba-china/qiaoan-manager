@@ -35,16 +35,24 @@ class Cache:
             """
         )
         self._conn.commit()
+        # 老库升级：补充 reg_status 列（工商登记状态）
+        try:
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(lookup_cache)").fetchall()}
+            if "reg_status" not in cols:
+                self._conn.execute("ALTER TABLE lookup_cache ADD COLUMN reg_status TEXT")
+                self._conn.commit()
+        except Exception:
+            pass
 
     def get(self, source: str, credit_code: str) -> Optional[SourceResult]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT status,name,phones,url,fetched_at,expires_at FROM lookup_cache WHERE source=? AND credit_code=?",
+                "SELECT status,name,phones,url,fetched_at,expires_at,reg_status FROM lookup_cache WHERE source=? AND credit_code=?",
                 (source, credit_code),
             ).fetchone()
         if not row:
             return None
-        status, name, phones, url, fetched_at, expires_at = row
+        status, name, phones, url, fetched_at, expires_at, reg_status = row
         if expires_at < time.time():
             return None
         try:
@@ -55,6 +63,7 @@ class Cache:
             source=source,
             status=status,
             name=name,
+            reg_status=reg_status or None,
             phones=phone_list,
             url=url,
             from_cache=True,
@@ -66,11 +75,12 @@ class Cache:
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO lookup_cache (source, credit_code, status, name, phones, url, fetched_at, expires_at)
-                VALUES (?,?,?,?,?,?,?,?)
+                INSERT INTO lookup_cache (source, credit_code, status, name, phones, url, fetched_at, expires_at, reg_status)
+                VALUES (?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(source, credit_code) DO UPDATE SET
                     status=excluded.status, name=excluded.name, phones=excluded.phones,
-                    url=excluded.url, fetched_at=excluded.fetched_at, expires_at=excluded.expires_at
+                    url=excluded.url, fetched_at=excluded.fetched_at, expires_at=excluded.expires_at,
+                    reg_status=excluded.reg_status
                 """,
                 (
                     source,
@@ -81,6 +91,7 @@ class Cache:
                     res.url,
                     now,
                     expires,
+                    res.reg_status,
                 ),
             )
             self._conn.commit()

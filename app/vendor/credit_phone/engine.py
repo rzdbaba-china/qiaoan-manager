@@ -64,6 +64,10 @@ class Engine:
         self.throttle = Throttle(cfg.resolve_data_path("state.json"), cfg)
         self.session: Optional[BrowserSession] = None
         self.adapters: Dict[str, object] = {}
+        # 双源负载均衡状态（内容很少，放内存即可；冷却同时受 Throttle 持久化状态约束）
+        self._rr_index = 0
+        self._source_down_until: Dict[str, float] = {}
+        self._source_fail_count: Dict[str, int] = {}
 
     # ---------------- 数据源 ----------------
     def _adapter(self, source: str):
@@ -103,18 +107,24 @@ class Engine:
                 else:
                     pending.append(s)
 
-            stop_first = bool(self.cfg.get("stop_on_first_phone", True))
+            load_balance = bool(self.cfg.get("load_balance.enabled", True))
+            # 负载均衡模式下：主源查到电话即停（不再固定把两家都串行查一遍）；
+            # 主源无号码/失败时，继续查下一家兜底，保证覆盖率。
+            stop_first = bool(self.cfg.get("stop_on_first_phone", True)) or load_balance
             if stop_first and res.phones:
                 # 缓存里已经拿到电话，不再访问网站
                 res.from_cache = True
                 res.elapsed_ms = int((time.time() - t0) * 1000)
                 return res
 
-            for s in pending:
+            ordered = self._order_pending(src_list, pending) if load_balance else list(pending)
+            fast_fail = bool(load_balance and len(pending) > 1)
+            for s in ordered:
                 if stop_first and res.phones:
                     break
-                sr = self._query_source(s, code)
+                sr = self._query_source(s, code, fast_fail=fast_fail)
                 res.sources[s] = sr
+                self._note_source_result(s, sr)
                 if sr.ok:
                     self._merge(res, sr)
                     self._cache_put(s, code, sr)
@@ -125,11 +135,66 @@ class Engine:
             res.elapsed_ms = int((time.time() - t0) * 1000)
             return res
 
-    def _query_source(self, source: str, code: str) -> SourceResult:
+    def _order_pending(self, src_list: List[str], pending: List[str]) -> List[str]:
+        """按轮询顺序排列待查数据源，并跳过处于冷却/限额用尽/熔断中的源。"""
+        if len(pending) <= 1:
+            return list(pending)
+        start = self._rr_index % len(src_list)
+        self._rr_index += 1
+        rotated = src_list[start:] + src_list[:start]
+        pset = set(pending)
+        rotated = [s for s in rotated if s in pset]
+        try:
+            snap = self.throttle.snapshot()
+        except Exception:
+            snap = {}
+        now = time.time()
+        ready: List[str] = []
+        waiting: List[str] = []
+        for s in rotated:
+            st = snap.get(s) or {}
+            cooldown = float(st.get("cooldown_remaining") or 0)
+            daily_limit = int(st.get("daily_limit") or 0)
+            used_today = int(st.get("today_requests") or 0)
+            down_until = float(self._source_down_until.get(s, 0) or 0)
+            if down_until > now or cooldown > 0 or (daily_limit and used_today >= daily_limit):
+                waiting.append(s)
+            else:
+                ready.append(s)
+        if waiting:
+            log.info("[balance] 轮询顺序=%s 可用=%s 冷却中=%s", rotated, ready, waiting)
+        # 只要还有可用源，就不去碰冷却中的源，避免把整个任务卡在坏源上
+        return ready if ready else waiting
+
+    def _note_source_result(self, source: str, sr: SourceResult) -> None:
+        """记录每个源的成功/失败，用于负载均衡熔断（指数冷却）。"""
+        lb = self.cfg.get("load_balance", {}) or {}
+        if sr.ok or sr.status == "notfound":
+            self._source_down_until.pop(source, None)
+            self._source_fail_count[source] = 0
+            return
+        cnt = int(self._source_fail_count.get(source, 0) or 0) + 1
+        self._source_fail_count[source] = cnt
+        if sr.login_required:
+            cd = float(lb.get("login_cooldown", 1800))
+        else:
+            base_cd = float(lb.get("fail_cooldown", 300))
+            cap_cd = float(lb.get("max_cooldown", 3600))
+            cd = min(cap_cd, base_cd * (2 ** (cnt - 1)))
+        self._source_down_until[source] = max(
+            float(self._source_down_until.get(source, 0) or 0), time.time() + cd
+        )
+        log.warning("[balance] %s 暂不可用，冷却 %.0f 秒（连续失败 %d 次）：%s",
+                    source, cd, cnt, (sr.error or sr.status or "")[:120])
+
+    def _query_source(self, source: str, code: str, fast_fail: bool = False) -> SourceResult:
         t0 = time.time()
         adapter = self._adapter(source)
         rcfg = self.cfg.get("retry", {}) or {}
         max_retries = max(0, int(rcfg.get("max_retries", 3)))
+        if fast_fail:
+            # 还有另一家可用：失败就立刻切换，不在坏源上做 30~600 秒退避重试
+            max_retries = 0
         base = float(rcfg.get("backoff_base", 30))
         cap = float(rcfg.get("backoff_max", 600))
         cooldown = float(rcfg.get("block_cooldown", 1200))
@@ -301,6 +366,35 @@ class Engine:
                     log.exception("[%s] 检查登录态失败", s)
                     out[s] = {"valid": None, "message": f"检查失败：{type(e).__name__}: {e}", "url": ""}
         return out
+
+    def clear_login(self, source: str) -> dict:
+        """清除指定数据源的登录态：关闭浏览器、删除该站 Cookie、清理导出 Cookie 文件并标记未登录。
+
+        只影响 qcc 或 tyc 其中一个源，另一个源的登录态与缓存不受影响。
+        """
+        if source not in ("qcc", "tyc"):
+            raise ValueError(f"未知数据源：{source}（可选：qcc、tyc）")
+        with self._lock:
+            if self.session is not None:
+                try:
+                    self.session.close()
+                except Exception:
+                    log.exception("清除登录时关闭浏览器失败（忽略）")
+                self.session = None
+            self.adapters.clear()
+            removed = 0
+            try:
+                from .auth import clear_profile_cookies, _drop_cookie_file_source
+                removed = clear_profile_cookies(self.cfg, source)
+                _drop_cookie_file_source(self.cfg, source)
+            except Exception:
+                log.exception("清除 %s 登录态失败", source)
+            notify.mark_cleared(self.cfg, source)
+            self._source_down_until.pop(source, None)
+            self._source_fail_count.pop(source, 0)
+            log.info("[%s] 已清除登录态（删除 profile Cookie %d 条）", source, removed)
+            return {"ok": True, "source": source, "removed_cookies": removed,
+                    "message": "已清除%s登录状态，请重新扫码登录" % ("企查查" if source == "qcc" else "天眼查")}
 
     def close(self) -> None:
         with self._lock:

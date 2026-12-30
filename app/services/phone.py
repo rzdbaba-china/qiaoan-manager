@@ -14,6 +14,7 @@ from .. import config, db
 
 _LOCK = threading.RLock()
 _LOADED = False
+_CFG_TEXT: Optional[str] = None
 _LOGIN_THREAD: Optional[threading.Thread] = None
 
 SOURCE_LABELS = {"qcc": "企查查", "tyc": "天眼查"}
@@ -30,6 +31,12 @@ def build_module_config(settings: dict) -> dict:
         "data_dir": str(data_dir),
         "sources": pc.get("sources") or ["qcc", "tyc"],
         "stop_on_first_phone": bool(pc.get("stop_on_first_phone", True)),
+        "load_balance": {
+            "enabled": bool(pc.get("load_balance", True)),
+            "fail_cooldown": float(pc.get("load_balance_fail_cooldown", 300)),
+            "max_cooldown": float(pc.get("load_balance_max_cooldown", 3600)),
+            "login_cooldown": float(pc.get("load_balance_login_cooldown", 1800)),
+        },
         "cache": {
             "enabled": True,
             "ttl_success_days": float(pc.get("cache_ttl_success_days", 30)),
@@ -75,32 +82,38 @@ def build_module_config(settings: dict) -> dict:
 
 def write_config_file(settings: dict) -> Path:
     path = config.DATA_DIR / "credit_phone_config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(build_module_config(settings), ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
 def get_module(settings: Optional[dict] = None):
-    """导入并配置 credit_phone 模块（每次按最新设置重写配置）。"""
-    global _LOADED
+    """导入并配置 credit_phone 模块（每次按最新设置重写配置）。
+
+    注意：配置文件路径每次相同，必须比较「配置内容」而不是路径来决定是否热更新，
+    否则管理端修改每日上限/限速后，已加载的引擎仍沿用旧配置（此前取消每日上限不生效即此原因）。
+    """
+    global _LOADED, _CFG_TEXT
     with _LOCK:
         vendor = str(config.VENDOR_DIR)
         if vendor not in sys.path:
             sys.path.insert(0, vendor)
         settings = settings or db.get_settings()
+        module_cfg = build_module_config(settings)
+        cfg_text = json.dumps(module_cfg, ensure_ascii=False, indent=2)
         cfg_path = write_config_file(settings)
         os.environ["CREDIT_PHONE_CONFIG"] = str(cfg_path)
-        os.environ["CREDIT_PHONE_DATA_DIR"] = str(Path(build_module_config(settings)["data_dir"]))
+        os.environ["CREDIT_PHONE_DATA_DIR"] = str(Path(module_cfg["data_dir"]))
         if config.CREDIT_PHONE_BROWSER:
             os.environ["CREDIT_PHONE_BROWSER"] = config.CREDIT_PHONE_BROWSER
         import credit_phone  # type: ignore
         if not _LOADED:
             credit_phone.configure(str(cfg_path))
             _LOADED = True
-        else:
-            # 配置可能变了：仅当配置内容变化时重建
-            cur = credit_phone.get_engine().cfg.config_path
-            if str(cur) != str(cfg_path):
-                credit_phone.configure(str(cfg_path))
+        elif _CFG_TEXT != cfg_text:
+            # 设置发生变化：只热替换配置，不关闭浏览器会话、不清缓存
+            credit_phone.reload_config(str(cfg_path))
+        _CFG_TEXT = cfg_text
         return credit_phone
 
 
@@ -129,6 +142,19 @@ def lookup(credit_code: str, sources: Optional[list[str]] = None, refresh: bool 
         lb = src_of.get(d, "")
         if lb and lb not in labels:
             labels.append(lb)
+    # 工商登记状态：任一数据源识别到「已注销」优先采用
+    statuses: list[str] = []
+    for sr in (r.sources or {}).values():
+        st = getattr(sr, "reg_status", None) or ""
+        if st and st not in statuses:
+            statuses.append(st)
+    reg_status = ""
+    for st in statuses:
+        if "注销" in st:
+            reg_status = "已注销"
+            break
+    if not reg_status and statuses:
+        reg_status = statuses[0]
     return {
         "ok": bool(r.ok),
         "credit_code": r.credit_code,
@@ -137,6 +163,8 @@ def lookup(credit_code: str, sources: Optional[list[str]] = None, refresh: bool 
         "phones": nums,
         "phones_joined": "、".join(nums),
         "phone_source": "、".join(labels),
+        "reg_status": reg_status,
+        "deregistered": bool("注销" in reg_status),
         "errors": r.errors or {},
         "login_required": list(r.login_required_sources or []),
         "blocked": list(r.blocked_sources or []),
@@ -188,8 +216,35 @@ def check_login(sources: Optional[list[str]] = None, settings: Optional[dict] = 
         return {"error": "%s: %s" % (type(exc).__name__, str(exc)[:150])}
 
 
+def clear_login(source: str, settings: Optional[dict] = None) -> dict:
+    """清除单个数据源（qcc / tyc）的登录态，供管理端按钮调用。"""
+    source = (source or "").strip().lower()
+    if source not in ("qcc", "tyc"):
+        return {"ok": False, "message": "数据源只能是 qcc 或 tyc"}
+    try:
+        mod = get_module(settings)
+        res = mod.clear_login(source)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "message": "清除登录失败：%s: %s" % (type(exc).__name__, str(exc)[:150])}
+    # 清理该数据源残留的登录二维码与登录进度
+    try:
+        qr_path = phone_data_dir() / f"{source}_login.png"
+        if qr_path.exists():
+            qr_path.unlink()
+    except Exception:
+        pass
+    st = login_state()
+    if st.get("source") == source:
+        st.update({"status": "cleared", "ended_at": config.now_str(), "message": "已清除登录，请重新扫码登录"})
+        db.kv_set("phone_login_state", st)
+    res.setdefault("ok", True)
+    if res.get("ok"):
+        res.setdefault("message", "已清除%s登录状态，请重新扫码登录" % SOURCE_LABELS.get(source, source))
+    return res
+
+
 def close_module() -> None:
-    global _LOADED
+    global _LOADED, _CFG_TEXT
     with _LOCK:
         if not _LOADED:
             return
@@ -201,6 +256,7 @@ def close_module() -> None:
         except Exception:
             pass
         _LOADED = False
+        _CFG_TEXT = None
 
 
 # ---------------------------------------------------------------------------

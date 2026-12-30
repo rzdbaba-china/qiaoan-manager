@@ -26,6 +26,43 @@ log = logging.getLogger("credit_phone.browser")
 _IS_WINDOWS = os.name == "nt"
 
 
+def _clean_stale_profile_locks(profile_dir: str) -> bool:
+    """清理容器重建后遗留的 Chromium profile 锁。
+
+    容器重启/重建后 hostname 会变，挂载卷里的 SingletonLock 仍指向旧主机名和旧 PID，
+    Chromium 会误以为 profile 正被另一个进程占用而直接退出，表现为 BrowserConnectError。
+    """
+    if _IS_WINDOWS:
+        return False
+    lock = os.path.join(profile_dir, "SingletonLock")
+    try:
+        if not os.path.lexists(lock):
+            return False
+        target = os.readlink(lock)
+    except Exception:
+        return False
+    host, pid = "", 0
+    if "-" in target:
+        host, _, pid_s = target.rpartition("-")
+        try:
+            pid = int(pid_s)
+        except ValueError:
+            pid = 0
+    cur_host = os.uname().nodename
+    stale = (not target) or (host and host != cur_host) or (pid > 0 and not Path(f"/proc/{pid}").exists())
+    if not stale:
+        return False
+    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        try:
+            os.unlink(os.path.join(profile_dir, name))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+    log.info("清理残留浏览器 profile 锁：%s（旧锁 %s）", profile_dir, target)
+    return True
+
+
 def _find_browser(cfg: Config) -> str:
     """按 环境变量 > 配置 > 平台常见路径 顺序找浏览器。"""
     cands: List[str] = []
@@ -152,6 +189,7 @@ class BrowserSession:
                     log.warning("代理设置失败（忽略，直连）：%s", e)
 
             log.info("启动浏览器 %s，profile=%s，headless=%s", self.browser_path, self.profile_dir, self.headless or not _IS_WINDOWS)
+            _clean_stale_profile_locks(self.profile_dir)
             self._browser = Chromium(co)
             self._tab = self._browser.latest_tab
             self._auth_injected.clear()

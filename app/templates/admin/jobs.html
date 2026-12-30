@@ -51,6 +51,14 @@
   </div>
   {% endif %}
 
+  {% if not readonly %}
+  <div class="card">
+    <h2>无电话号码获取 <span class="hint">批量获取「还没有电话号码」的正常公司</span></h2>
+    <div class="small muted mb8">自动筛选正常公司中电话为空的公司，依次通过企查查 / 天眼查查询电话并回填；查询中若发现公司「工商已注销」，会自动把该公司移入「异常公司」并标注「工商已注销」。电话查询有节流，建议在任务中心查看进度、必要时暂停。</div>
+    <button class="btn primary" id="j-phone-missing">获取无电话号码公司</button>
+  </div>
+  {% endif %}
+
   <div class="card" style="padding:12px 14px">
     <div class="toolbar mb8">
       <span class="muted">最近任务（每 3 秒自动刷新）</span>
@@ -155,6 +163,20 @@
     }
   };
 
+    document.getElementById('j-phone-missing').onclick = async function () {
+      var btn = this;
+      if (!(await QA.confirmBox('将为所有「没有电话号码」的正常公司发起电话查询任务（企查查 / 天眼查）。\n\n电话查询有节流，数量多时需要较长时间，可在任务中心暂停/继续/取消。\n\n确认现在开始？'))) return;
+      btn.disabled = true;
+      try {
+        var r = await QA.api('/api/admin/company-phone/refresh-missing', { method: 'POST', body: {} });
+        QA.toast(r.message || '任务已创建', 'success', 5000);
+        loadList();
+        if (r.job_id) openJob(r.job_id);
+      } catch (e) {
+        if (e.status === 409) QA.toast(e.message, 'warn', 5000); else QA.toast(e.message, 'error');
+        loadList();
+      } finally { btn.disabled = false; }
+    };
   }
 
   // ---------- 任务详情 ----------

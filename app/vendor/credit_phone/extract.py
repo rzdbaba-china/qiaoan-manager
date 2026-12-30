@@ -30,6 +30,9 @@ _JSON_PHONE_RE = re.compile(
     r'"(?:phone|phoneList|phoneNumber|phone_list|tel|telephone|contactPhone)"\s*:\s*'
     r'(\[[^\[\]]{0,300}\]|"[^"]{0,100}")'
 )
+# 企查查非 VIP 只露出号段：电话：131 更多 3（或带“查看/登录/星号”等掩码）
+_MASKED_PHONE_RE = re.compile(r"电话\s*[：:]\s*\d{2,4}\s*(?:更多|查看|登录|\*|\u2026|\.{3})")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 
 def _digits(s: str) -> str:
@@ -105,7 +108,77 @@ def extract_phones(text: str, html: Optional[str] = None, hotlines: Optional[Ite
             for pm in PHONE_RE.finditer(val):
                 _add_phone(out, seen, pm.group(0), hot)
 
+    # 3) 企查查非 VIP 会把电话显示成“131 更多 3”。部分企业邮箱本地部就是手机号
+    #    （如 13103608809@163.com），仅在电话确实被掩码且没抓到号码时兜底，且必须
+    #    是合法 11 位手机号，避免把普通邮箱/QQ 号误当电话。
+    if not out and _MASKED_PHONE_RE.search(main):
+        for m in _EMAIL_RE.finditer(main[:8000]):
+            local = m.group(0).split("@", 1)[0]
+            if re.fullmatch(r"1[3-9]\d{9}", local):
+                _add_phone(out, seen, local, hot)
+
     return out
+
+
+_BIZ_STATUS_LABEL_RE = re.compile(
+    r"(?:登记状态|经营状态|企业状态|公司状态|主体状态|营业状态)\s*[：:|｜]?\s*"
+    r"(注销|已注销|吊销[，,\s]*(?:未|已)?注销|吊销|撤销|停业|歇业|迁出|存续|在业|开业)"
+)
+_BIZ_STATUS_JSON_RE = re.compile(
+    r'"(?:regStatus|reg_status|businessStatus|business_status|companyStatus|company_status|operStatus|status)"\s*:\s*"([^"]{1,20})"'
+)
+
+
+def detect_business_status(text: str, html: Optional[str] = None) -> str:
+    """从企业详情页识别工商登记状态；重点识别「注销」。
+
+    返回标准化状态字符串（如「已注销」「吊销」「存续」），无法判断返回空串。
+    """
+    main = _cut_footer(_clean(text))
+    # 1) 可见文本中的「登记状态 / 经营状态：xxx」
+    m = _BIZ_STATUS_LABEL_RE.search(main[:6000])
+    if m:
+        raw = m.group(1).strip()
+        return _norm_biz_status(raw)
+    # 2) HTML / JSON 字段里的状态
+    if html:
+        for m in _BIZ_STATUS_JSON_RE.finditer(html[:400000]):
+            st = _norm_biz_status(m.group(1))
+            if st:
+                return st
+        # 3) 详情页头部状态标签（company-status / status-text / tag 等）包含注销
+        hm = re.search(
+            r"<[^>]+(?:class|data-status)=[\"'][^\"']*(?:status|state|tag|label)[^\"']*[\"'][^>]*>[^<]{0,30}(?:已注销|注销)[^<]{0,20}<",
+            html[:200000], re.I,
+        )
+        if hm:
+            return "已注销"
+    # 4) 文本头部兜底：企业标题附近出现「已注销 / 注销」
+    head = main[:1500]
+    if re.search(r"(?<!未)已注销|(?<!未)注销(?!登记|备案)", head):
+        return "已注销"
+    if "吊销" in head:
+        return "吊销"
+    return ""
+
+
+def _norm_biz_status(raw: str) -> str:
+    s = _clean(raw or "")
+    if not s:
+        return ""
+    if "注销" in s and "未注销" not in s:
+        return "已注销"
+    if "吊销" in s:
+        return "吊销"
+    if "撤销" in s:
+        return "撤销"
+    if "停业" in s or "歇业" in s:
+        return "停业"
+    if "迁出" in s:
+        return "迁出"
+    if "存续" in s or "在业" in s or "开业" in s or "在营" in s:
+        return "存续"
+    return ""
 
 
 def extract_name(title: str, text: Optional[str] = None) -> Optional[str]:

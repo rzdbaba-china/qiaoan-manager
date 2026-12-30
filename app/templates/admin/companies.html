@@ -32,6 +32,14 @@
       </select>
       <label class="inline"><input type="number" id="f-stale" min="0" style="width:70px" placeholder="30"> 天未更新</label>
       <label class="inline"><input type="checkbox" id="f-missing"> 仅信息空缺</label>
+      <label class="inline">每页显示
+        <select id="f-pagesize" title="公司信息列表每页显示条数（全局记住选择）">
+          <option value="50">50</option>
+          <option value="100">100</option>
+          <option value="200">200</option>
+          <option value="all">全部</option>
+        </select>
+      </label>
       <select id="f-sort">
         <option value="">默认排序</option>
         <option value="name">按公司名称</option>
@@ -62,7 +70,7 @@
       <span class="sep"></span>
       {% else %}
       <span class="pill blue">只读查询</span>
-      <span class="small muted">客户端仅可查询与查看（含已获取的详尽信息）；录入、编辑、删除、发起查询任务、导出等操作仅管理端可用。</span>
+      <span class="small muted">客户端可查询、查看并获取/重新获取公司详尽信息；录入、编辑、删除、其他查询任务、导出等操作仅管理端可用。</span>
       <span class="sep"></span>
       {% endif %}
       <a class="btn ghost" href="/admin/alerts">到期预警 →</a>
@@ -108,7 +116,8 @@
 (function () {
   var RO = {{ 'true' if readonly else 'false' }};
   var KIND_META = {{ person_kinds|tojson }};
-  var S = { page: 1, q: '', status: '', alarm: '', stale_days: '', missing: false, sort: '', vip: '' };
+  var S = { page: 1, q: '', status: '', alarm: '', stale_days: '', missing: false, sort: '', vip: '', ps: (localStorage.getItem('qa_page_size') || '50') };
+  if (['50', '100', '200', 'all'].indexOf(S.ps) < 0) S.ps = '50';
   var selected = new Set();
   var rowsById = {};
   var jobStop = null, curJob = null;
@@ -120,6 +129,7 @@
     S.stale_days = u.get('stale_days') || ''; S.sort = u.get('sort') || '';
     S.vip = u.get('vip') || '';
     S.missing = u.get('missing') === '1';
+    if (u.get('page_size') && ['50', '100', '200', 'all'].indexOf(u.get('page_size')) >= 0) S.ps = u.get('page_size');
     document.getElementById('f-q').value = S.q;
     document.getElementById('f-status').value = S.status;
     document.getElementById('f-alarm').value = S.alarm;
@@ -127,6 +137,7 @@
     document.getElementById('f-stale').value = S.stale_days;
     document.getElementById('f-missing').checked = S.missing;
     document.getElementById('f-sort').value = S.sort;
+    document.getElementById('f-pagesize').value = S.ps;
   })();
 
   function readFilters() {
@@ -147,6 +158,7 @@
     if (S.missing) o.missing = '1';
     if (S.sort) o.sort = S.sort;
     if (S.vip) o.vip = S.vip;
+    if (S.ps) o.page_size = S.ps;
     return o;
   }
   function qs(o) {
@@ -177,7 +189,7 @@
     renderRows(data.items || [], data.columns);
     renderPager(data);
     var ca = document.getElementById('chk-all'); if (ca) ca.checked = false;
-    summary.innerHTML = '共 <b>' + data.total + '</b> 家（筛选结果），第 ' + data.page + ' / ' + data.pages + ' 页，每页 ' + data.page_size + ' 条';
+    summary.innerHTML = '共 <b>' + data.total + '</b> 家（筛选结果），第 ' + data.page + ' / ' + data.pages + ' 页，每页 ' + (S.ps === 'all' ? '全部（' + data.total + ' 条）' : data.page_size + ' 条');
   }
 
   function renderHead(cols) {
@@ -213,10 +225,12 @@
       if (!RO) html += '<td><input type="checkbox" class="row-chk" data-id="' + r.id + '"' + (selected.has(r.id) ? ' checked' : '') + '></td>';
       cols.forEach(function (c) { html += '<td>' + QA.cell(c.key, r) + '</td>'; });
       if (RO) {
-        html += '<td class="nowrap"><button class="btn small blue" data-act="detail" data-id="' + r.id + '">详尽信息</button></td></tr>';
+        html += '<td class="nowrap"><button class="btn small blue" data-act="detail" data-id="' + r.id + '">详尽信息</button> ' +
+          '<button class="btn small" data-act="refetch" data-id="' + r.id + '" title="重新从四库平台获取该公司详尽信息">重新获取</button></td></tr>';
       } else {
         html += '<td class="nowrap">' +
           '<button class="btn small blue" data-act="detail" data-id="' + r.id + '">详尽信息</button> ' +
+          '<button class="btn small" data-act="refetch" data-id="' + r.id + '" title="重新从四库平台获取该公司详尽信息">重新获取</button> ' +
           '<button class="btn small' + (r.vip ? '' : ' ') + '" data-act="vip" data-id="' + r.id + '" title="VIP 客户组每天自动更新四库信息，异常名单命中与到期前半年会在主页提醒">' + (r.vip ? '取消VIP' : '设为VIP') + '</button> ' +
           '<button class="btn small" data-act="phone" data-id="' + r.id + '">查电话</button> ' +
           '<button class="btn small" data-act="edit" data-id="' + r.id + '">编辑</button> ' +
@@ -260,7 +274,8 @@
     var row = rowsById[id];
     if (!row) return;
     var act = btn.getAttribute('data-act');
-    if (act === 'detail') openDetail(row, !RO);
+    if (act === 'detail') openDetail(row, true);
+    else if (act === 'refetch') openDetail(row, true, true);
     else if (RO) return;
     else if (act === 'vip') toggleVip(row);
     else if (act === 'phone') startPhoneOne(row);
@@ -287,6 +302,9 @@
   document.getElementById('f-alarm').onchange = function () { readFilters(); load(1); };
   document.getElementById('f-vip').onchange = function () { readFilters(); load(1); };
   document.getElementById('f-sort').onchange = function () { readFilters(); load(1); };
+  document.getElementById('f-pagesize').onchange = function () {
+    S.ps = this.value; localStorage.setItem('qa_page_size', S.ps); load(1);
+  };
   document.getElementById('f-missing').onchange = function () { readFilters(); load(1); };
   document.getElementById('btn-reset').onclick = function () {
     ['f-q', 'f-stale'].forEach(function (id) { document.getElementById(id).value = ''; });
@@ -565,9 +583,9 @@
   // ---------- 详尽信息 ----------
   function kindLabel(k) { var m = KIND_META.find(function (x) { return x.key === k; }); return m ? m.label : k; }
 
-  async function openDetail(row, autoFetch) {
+  async function openDetail(row, autoFetch, forceFetch) {
     var m = QA.modal({ title: '详尽信息 · ' + (row.name || row.credit_code), size: 'wide', body: '<div class="empty">加载中…</div>' });
-    await renderDetail(m, row.id, !!autoFetch);
+    await renderDetail(m, row.id, !!autoFetch, !!forceFetch);
   }
 
   function kvRow(k, v) {
@@ -596,26 +614,20 @@
     return h;
   }
 
-  async function renderDetail(m, cid, autoFetch) {
+  async function renderDetail(m, cid, autoFetch, forceFetch) {
     var d;
     try { d = await QA.api('/api/admin/companies/' + cid + '/detail'); }
     catch (e) { m.body.innerHTML = '<div class="empty">加载失败：' + QA.esc(e.message) + '</div>'; return; }
     var has = !!d.has_detail;
     var c = d.company || {};
     var html;
-    if (RO) {
-      html = '<div class="toolbar mb8"><span class="pill blue">只读查看</span>' +
-        '<span class="muted small" id="dt-msg">' + (has ? ('上次获取：' + QA.fmtTime(d.fetched_at)) : '尚未获取详尽信息（获取/重新获取需由管理端操作）') + '</span>' +
-        '</div>';
-    } else {
-      html = '<div class="toolbar mb8">' +
-        '<button class="btn primary small" id="dt-fetch">' + (has ? '重新获取详尽信息' : '获取详尽信息（约 15~25 秒）') + '</button>' +
-        (has ? '<a class="btn blue small" target="_blank" href="/api/admin/companies/' + cid + '/detail.html">企业信息页（四库模板）</a>' : '') +
-        (has ? '<a class="btn blue small" href="/api/admin/companies/' + cid + '/detail.html?download=1">下载企业信息页 HTML</a>' : '') +
-        (has ? '<a class="btn blue small" href="/api/admin/companies/' + cid + '/detail.xlsx">导出 Excel（分表）</a>' : '') +
-        '<span class="muted small" id="dt-msg">' + (has ? ('上次获取：' + QA.fmtTime(d.fetched_at)) : '尚未获取详尽信息，点击左侧按钮从四库平台抓取（注册人员 / 三类人员 / 特种工人 / 技术工人 / 职称人员）') + '</span>' +
-        '</div><div id="dt-job"></div>';
-    }
+    html = '<div class="toolbar mb8">' +
+      '<button class="btn primary small" id="dt-fetch">' + (has ? '重新获取详尽信息' : '获取详尽信息（约 15~25 秒）') + '</button>' +
+      (has ? '<a class="btn blue small" target="_blank" href="/api/admin/companies/' + cid + '/detail.html">企业信息页（四库模板）</a>' : '') +
+      (has && !RO ? '<a class="btn blue small" href="/api/admin/companies/' + cid + '/detail.html?download=1">下载企业信息页 HTML</a>' : '') +
+      (has && !RO ? '<a class="btn blue small" href="/api/admin/companies/' + cid + '/detail.xlsx">导出 Excel（分表）</a>' : '') +
+      '<span class="muted small" id="dt-msg">' + (has ? ('上次获取：' + QA.fmtTime(d.fetched_at)) : '尚未获取详尽信息，点击左侧按钮从四库平台抓取（注册人员 / 三类人员 / 特种工人 / 技术工人 / 职称人员）') + '</span>' +
+      '</div><div id="dt-job"></div>';
     if (has) {
       var counts = d.counts || {};
       var q = d.qualifications || {};
@@ -683,7 +695,7 @@
       m.body.querySelectorAll('#dt-tabs button').forEach(function (x) { x.classList.toggle('active', x === b); });
       m.body.querySelectorAll('#dt-panes .tab-pane').forEach(function (p) { p.classList.toggle('active', p.getAttribute('data-pane') === b.getAttribute('data-tab')); });
     });
-    if (!has && autoFetch && fetchBtn) startDetailJob(m, cid, fetchBtn);
+    if ((!has && autoFetch) || forceFetch) { if (fetchBtn) startDetailJob(m, cid, fetchBtn); }
   }
 
   function pollDetailJob(m, cid, jobId) {
@@ -698,6 +710,7 @@
         load(S.page);
       } else if (job.status === 'failed') {
         QA.toast('获取失败：' + (job.message || ''), 'error', 6000);
+        renderDetail(m, cid);
       }
     }, 1500);
   }
@@ -708,9 +721,10 @@
       var r = await QA.api('/api/admin/companies/' + cid + '/detail', { method: 'POST', body: {} });
       btn.textContent = '获取任务已启动'; pollDetailJob(m, cid, r.job_id);
     } catch (e) {
-      if (e.status === 409 && e.data && e.data.job_id) {
-        QA.toast(e.message, 'warn'); btn.textContent = '已有任务在进行中…'; pollDetailJob(m, cid, e.data.job_id);
-      } else { QA.toast(e.message, 'error'); btn.disabled = false; btn.textContent = '获取详尽信息'; }
+      var jid = e.data && (e.data.job_id || e.data.active_job_id);
+      if (e.status === 409 && jid) {
+        QA.toast(e.message, 'warn'); btn.textContent = '已有任务在进行中…'; pollDetailJob(m, cid, jid);
+      } else { QA.toast(e.message, 'error'); btn.disabled = false; btn.textContent = '重新获取详尽信息'; }
     }
   }
 
