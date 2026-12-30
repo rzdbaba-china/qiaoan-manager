@@ -15,7 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import config, db, fields, security, columns as column_prefs
-from .services import anomaly, backup, cache_cleanup, companies, detail, detail_auto, export, jobs, phone, scheduler
+from .services import anomaly, backup, cache_cleanup, companies, detail, detail_auto, export, jobs, ops, phone, scheduler
+from .routes import features as feature_routes
 
 templates = Jinja2Templates(directory=str(config.APP_DIR / "templates"))
 
@@ -43,6 +44,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=config.APP_NAME, version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=str(config.APP_DIR / "static")), name="static")
+app.include_router(feature_routes.router)
 
 
 @app.exception_handler(security.AuthRedirect)
@@ -170,10 +172,13 @@ def admin_dashboard(request: Request):
             except Exception:
                 pass
     vip_info = companies.vip_alerts(settings)
+    recent_changes = ops.recent_changes(12)
+    vip_persons = ops.person_alerts(vip_only=True, status="warning")
     return templates.TemplateResponse(request, "admin/dashboard.html", _ctx(
         request, user, "dashboard", stats=stats, anomaly_stats=an_st, notifications=notifs, scheduler_runs=runs,
         active_jobs=active_jobs, backup_overdue=backup_overdue, backup_msg=backup_msg, last_backup=last,
-        settings=settings, now=config.now_str(), vip_info=vip_info))
+        settings=settings, now=config.now_str(), vip_info=vip_info, recent_changes=recent_changes,
+        vip_persons=vip_persons))
 
 
 @app.get("/admin/companies", include_in_schema=False)
@@ -350,6 +355,12 @@ def api_admin_companies(request: Request):
     pg["columns"] = [{"key": c, "label": fields.FIELD_LABELS[c]} for c in cols]
     pg["all_columns"] = [{"key": c, "label": fields.FIELD_LABELS[c], "group": fields.FIELDS[c]["group"]} for c in fields.ALL_COLUMNS]
     pg["alarm"] = settings.get("alarm")
+    if readonly:
+        # 客户端只读：不向前端下发公司政务网/延期账号密码等敏感字段
+        sensitive = ("gov_account", "gov_password", "delay_account", "delay_password")
+        for it in pg.get("items") or []:
+            for k in sensitive:
+                it.pop(k, None)
     return pg
 
 
@@ -723,12 +734,32 @@ def api_admin_alerts(request: Request):
     rows = companies.expiring_rows(settings.get("alarm"), qp.get("keyword") or "")
     cols = ["name", "credit_code", "safety_cert_no", "safety_status", "safety_valid_until", "safety_days_left",
             "qual_cert_nos", "qual_valid_until", "qual_days_left", "qual_status", "personnel_sufficient", "phone", "note", "vip"]
+    actions = ops.actions_map()
     items = []
     for r in rows:
         it = {k: r.get(k, "") for k in cols}
         it["id"] = r["id"]
         it["safety_alert"] = r["safety_alert"]
         it["qual_alert"] = r["qual_alert"]
+        act = actions.get(int(r["id"])) or {}
+        it["action_status"] = act.get("status") or "pending"
+        it["action_status_label"] = ops.ACTION_STATUS_LABELS.get(act.get("status") or "pending", "待处理")
+        it["action_owner"] = act.get("owner") or ""
+        it["action_note"] = act.get("note") or ""
+        it["next_remind_at"] = act.get("next_remind_at") or ""
+        it["action_updated_at"] = act.get("updated_at") or ""
+        it["action_updated_by"] = act.get("updated_by") or ""
+        it["has_action"] = bool(act)
+        # 便于前端筛选：资质/安许是否已过期、是否无证、注册人员是否不足
+        it["qual_expired"] = (int(r["qual_alert"]["level"]) == 4) or ("已过期" in str(r.get("qual_status") or ""))
+        it["safety_expired"] = (int(r["safety_alert"]["level"]) == 4) or ("已过期" in str(r.get("safety_status") or ""))
+        it["no_qual"] = (not str(r.get("qual_cert_nos") or "").strip()) and int(r.get("qual_count") or 0) == 0
+        it["no_safety"] = (not str(r.get("safety_cert_no") or "").strip()) and (not str(r.get("safety_valid_until") or "").strip())
+        it["insufficient"] = (
+            str(r.get("personnel_sufficient") or "").strip() == "不足"
+            or "注册人员不足" in str(r.get("qual_status") or "")
+            or int(r.get("qual_abnormal_count") or 0) > 0
+        )
         items.append(it)
     return {"items": items, "total": len(items), "alarm": settings.get("alarm"),
             "columns": [{"key": k, "label": fields.FIELD_LABELS[k]} for k in cols]}
@@ -781,7 +812,13 @@ async def api_admin_anomaly_ack(request: Request):
     data = await _json_body(request)
     ids = [str(x).strip() for x in (data.get("ids") or []) if str(x).strip()]
     cid = data.get("company_id")
-    n = anomaly.ack_hits(ids=ids or None, company_id=int(cid) if cid else None, all_hits=bool(data.get("all")))
+    n = anomaly.ack_hits(
+        ids=ids or None, company_id=int(cid) if cid else None, all_hits=bool(data.get("all")),
+        resolution=(data.get("resolution") or "").strip(),
+        handler=(data.get("handler") or "").strip(),
+        handled_at=(data.get("handled_at") or "").strip(),
+        follow_note=(data.get("follow_note") or "").strip(),
+    )
     db.audit(user["username"], "admin", "anomaly_ack", "确认 %d 条" % n, security.client_ip(request))
     return {"ok": True, "message": "已标记已处理 %d 条" % n}
 

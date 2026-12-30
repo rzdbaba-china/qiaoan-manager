@@ -4,6 +4,95 @@
 
 ---
 
+## 2026-12-30 2.2.0：运营增强 13 项（人员证书预警 / 处置闭环 / 附件归档 / 异步导出 / 失败重试 / 全局搜索 / 移动端 / 安卓客户端 / 路由与迁移版本化）
+
+### 背景
+
+系统已稳定运行 2.1.0，进入 2.x 功能完善阶段。围绕「预警—处置—归档—复盘」闭环、批量操作体验、长期运维与多端访问，一次性落地 13 项需求：
+VIP 人员证书到期预警中心、公司数据变更提醒、预警处置闭环、客户分组与负责人、附件归档、公司政务网/三类延期账号记录、异常名单处置增强、全系统导出异步化、查询失败一键重试、全局统一搜索、移动端响应式、安卓客户端、代码结构与数据库迁移版本化。
+
+### 方案与改动
+
+1. **VIP 组加入「人员证书到期预警中心」**
+   - 新服务 `app/services/ops.py::person_alerts()`：从 `company_persons` 扫描各公司注册人员、三类人员、特种工人、技术工人、职称人员中带有效期的证书，计算剩余天数与状态（已过期 / 30天内到期 / 90天内到期 / 180天内到期 / 正常），统计 VIP 已过期与 VIP 180 天内预警数量。
+   - 新页面 `/admin/person-alerts`（管理端与客户端只读均可用，`app/templates/admin/person_alerts.html`）：顶部预警统计卡可点击筛选，支持按人员类别、仅 VIP、关键词筛选，支持各角色独立显示列设置与 Excel 导出（仅管理端）。
+   - 管理端仪表盘 VIP 卡片增加「VIP 客户组人员证书到期提醒」表格（最紧急前 30 条），并新增 VIP 人员证书已过期 / 180 天内到期统计入口。
+   - 全局导航「人员证书预警」入口。
+
+2. **公司数据变更提醒**
+   - 新增 `company_changes` 表；`ops.record_changes()` 在四库批量查询写回、详尽信息获取写回、人工编辑三条路径自动比对公司名称、法人、电话、安许状态/证号/有效期、资质状态/编号/有效期、人员是否充足、资质项数、异常项数、地址、城市、注册资本、客户分组、负责人、备注等字段，仅记录真正变化的值（旧值/新值/来源/操作人/时间）。
+   - 公司「详尽信息」弹窗新增「公司数据变更记录」表；仪表盘新增「最近公司数据变更」卡片；提供 `GET /api/admin/changes`。
+   - 整个系统导出新增「公司变更记录」工作表。
+
+3. **预警处置闭环**
+   - 新增 `alert_actions` 表（每公司一条：状态、负责人、处置说明、下次提醒日期、更新时间、更新人）与 `POST /api/admin/alert-actions/{cid}`。
+   - 到期预警页面新增处置状态/操作列与「预警处置」弹窗，支持状态（待处理 / 已联系客户 / 处理中 / 已处理 / 忽略）与按处置状态筛选；API 返回公司级预警信号（安许已过期、资质已过期、无安许、无资质、注册人员不足）。
+   - 到期预警页面新增上述五类筛选统计卡：安许已过期、资质已过期、无安许、无资质、注册人员不足，点击即筛选下方列表。
+   - 整个系统导出新增「预警处置」工作表。
+
+4. **客户分组与负责人**
+   - `companies` 表通过版本化迁移新增 `group_name`、`owner` 字段；加入 `fields` 列定义（公司列表显示列可勾选），列表接口支持 `group_name`/`owner` 筛选与关键词搜索；公司编辑弹窗可维护；全局搜索结果显示分组/负责人。
+   - 公司列表工具栏新增「客户分组」「负责人」筛选框。
+
+5. **附件归档**
+   - 新增 `attachments` 表与 `data/attachments/<公司ID>/` 附件目录；支持按类型（证书扫描件、申诉材料、截图、沟通记录、合同/委托、其他）上传、备注、列表、下载、删除；单个文件上限 30MB。
+   - 管理端公司详尽信息弹窗新增「附件归档」区（多文件上传、下载、删除），接口均为管理端权限。
+   - **备份包 `create_backup()` 自动把 `attachments/` 目录整体打入 zip；`import_backup()` 可安全恢复 `attachments/` 下的文件**，因此下载/异地保存完整备份 zip 时附件也一并备份，避免附件只留在服务器单点。
+   - 整个系统导出新增「附件清单」工作表。
+
+6. **公司账号信息记录**
+   - `companies` 表新增 `gov_account`、`gov_password`、`delay_account`、`delay_password`（公司政务网账号/密码、三类人员延期账号/密码），仅管理端编辑与弹窗可见。
+   - 客户端 `/api/admin/companies` 响应中显式剔除上述敏感字段；`/api/admin/companies/{cid}/ops` 仅管理端可访问（客户端 403）。公司编辑与详情弹窗已接入。
+
+7. **异常名单处置增强**
+   - 版本化迁移为 `anomaly_hits` 新增 `resolution`（处置结论）、`handler`（处理人）、`handled_at`（处理日期）、`follow_note`（跟进备注）；`anomaly.ack_hits()` 支持写入这些字段。
+   - 异常名单页面「标记已处理/修改处置」与「全部标记已处理」改为弹出处置表单（结论、处理人、日期、跟进备注）。
+   - `anomaly.list_anomalies()` 查询返回处置字段；异常命中申诉清单导出 `export.anomaly_xlsx_bytes()` 增加「我司公司、处理状态、处置结论、处理人、处理日期、跟进备注」列；显示列设置新增处置信息列；整个系统导出的异常注册人员表同步带上处置字段。
+
+8. **全系统导出异步化 + 缓存清理**
+   - `jobs.py` 新增 `export` 任务类型 `_run_export()`：后台线程调用 `export.system_xlsx_bytes()`，输出到 `data/exports/qiaoan-system-export-<时间>.xlsx`，结果写入 job result。
+   - 新接口：`POST /api/admin/export-all/jobs`（创建/复用导出任务）、`GET /api/admin/exports`（最近导出列表）、`GET /api/admin/exports/{filename}`（校验文件名后下载）。
+   - 资料备份页面「后台生成整系统 Excel」按钮 + 任务进度轮询 + 最近导出文件下载列表；原同步接口保留兼容。
+   - `cache_cleanup.cleanup()` 纳入 `data/exports/` 中超过保留天数的 `qiaoan-system-export-*.xlsx` 清理，并在结果中返回 `export_files` 数量。
+   - 整系统导出新增工作表：预警处置、附件清单、公司变更记录、人员证书到期预警；异常注册人员表带处置信息。
+
+9. **查询失败一键重试 + 失败原因分布**
+   - 新接口 `GET /api/admin/jobs/{job_id}/failures`：统计失败项、按失败原因聚合分布、列出失败明细、判断是否可重试。
+   - 新接口 `POST /api/admin/jobs/{job_id}/retry-failed`：对批量查询（refresh）、详尽信息（detail）、电话查询（phone）任务的失败项创建新任务（保留原参数；同类任务进行中返回 409 并给出活动任务 ID）。
+   - 任务中心：有失败项的任务显示「失败 N」按钮，打开失败原因分布与明细弹窗，并支持「一键重试失败项」；任务明细状态映射补充 `ok/fail`。
+
+10. **统一搜索入口**
+    - 顶栏新增全局搜索框（管理端/客户端通用），支持按统一社会信用代码、公司名称、法人、电话、备注、分组、负责人搜索；下拉展示匹配公司（VIP/异常/负责人标签），点击后跳转 `/admin/companies?focus=<id>&q=<信用代码>`，列表高亮并滚动定位到该公司。
+    - 新接口 `GET /api/global-search` 返回精简结果，不包含敏感账号字段。
+
+11. **移动端响应式适配**
+    - `app/static/app.css` 新增 900px / 560px 断点：顶栏自动换行、导航横向滚动、全局搜索自适应、页面/卡片间距缩小、统计卡两列、工具栏与输入框自适应、弹窗近全屏、表格保持横向滚动、日志与 toast 适配。
+    - 未新增任何公开入口或免登录页面；权限与桌面端一致。
+
+12. **安卓客户端（源码工程 + GitHub Actions 云端构建）**
+    - 工程已并入仓库 `android/`（原主目录 `qiaoan-android/` 同步保留副本）：纯系统 WebView 封装，无第三方依赖；支持首次配置服务器地址（默认 `http://192.168.50.138:8692`，菜单可改）、保持网页登录 Cookie、文件选择上传附件、带 Cookie 调用系统下载器下载 Excel/zip/附件、返回键网页后退、刷新/修改服务器地址菜单。
+    - 新增 `.github/workflows/android.yml`：`ubuntu-latest` + JDK 17 + Gradle 8.7 + Android SDK 34 构建 `assembleDebug`，上传 debug APK 为 Actions Artifact；支持 push 到 main（`android/**` 或工作流变更）与 `workflow_dispatch` 手动触发。
+    - 由于本机仅有 JDK 21，未找到 Android SDK / Gradle，本次交付可直接用 Android Studio 打开构建的完整源码工程（`README.md` 写明构建命令与产物路径），未在本机产出 APK。
+
+13. **代码结构拆分与迁移版本化**
+    - 新增 `app/routes/features.py` 路由模块（人员证书预警、预警处置、公司 ops/附件、变更记录、异步导出、失败重试、全局搜索、人员证书预警页面），`main.py` 通过 `include_router` 接入；后续新模块继续放 `app/routes/`。
+    - `db.py` 新增 `schema_migrations` 表与 `MIGRATIONS` 列表：v1 基线字段、v2 客户分组/负责人/账号字段、v3 异常命中处置字段；`_run_migrations()` 每条迁移只执行一次并记录版本；老库已有 vip 字段时只补记 v1 不重跑历史异常公司 UPDATE。
+    - `config.VERSION` 升至 2.2.0。
+
+### 涉及文件
+
+- 新增：`app/services/ops.py`、`app/routes/__init__.py`、`app/routes/features.py`、`app/templates/admin/person_alerts.html`、`android/`（Android 源码工程）、`.github/workflows/android.yml`
+- 修改：`app/db.py`、`app/fields.py`、`app/columns.py`、`app/config.py`、`app/main.py`、`app/services/companies.py`、`app/services/detail.py`、`app/services/anomaly.py`、`app/services/export.py`、`app/services/backup.py`、`app/services/cache_cleanup.py`、`app/services/jobs.py`、`app/templates/base.html`、`app/templates/admin/{dashboard,companies,alerts,anomalies,jobs,backup}.html`、`app/static/app.css`、`tests/test_core.py`、`CHANGELOG.md`
+
+### 验证
+
+- `python release_check.py` 全项通过：Python 编译、Jinja 模板解析、JS 语法检查、5 项核心单测（新增 test_05 覆盖迁移版本、人员证书预警、预警处置、变更记录、附件归档与备份包含附件、异步整系统导出、异常处置导出列）。
+- 本机临时 uvicorn（独立临时 `QA_DATA_DIR`）冒烟通过：所有管理端页面 200；新增公司并编辑分组/负责人/账号；附件上传-下载-删除；预警处置保存与预警筛选字段；后台导出任务完成并下载 17 个工作表 xlsx；全局搜索定位；失败原因接口；客户端页面访问、`/admin` 跳公司列表、`/api/admin/companies` 不含政务网/延期账号密码、ops/导出/任务中心 403。
+- 临时服务与临时数据已清理，未触碰真实数据库。
+- 线上首次部署后深度验证发现 `/admin` 500：仪表盘模板用 `vip_persons.items` 被 Jinja 解析成字典方法而非 `items` 键，数据非空时下标访问报 `builtin_function_or_method object is not subscriptable`。已改为 `vip_persons['items']`，重新部署后线上复验 `/admin` 返回 200 且含人员证书预警入口；线上迁移版本 `[1, 2, 3]`，新表齐全，`/admin/companies`、`/admin/alerts`、`/admin/person-alerts`、`/admin/jobs`、`/admin/backup` 均 200，人员证书预警接口返回 200（含有效期人员 588 条），导出列表接口 200。
+
+---
+
 ## 2026-12-30 2.1.0：长期运转加固（导出整个系统 / 自动回归检查 / 单机稳定性 / 部署验收）
 
 ### 背景

@@ -238,6 +238,48 @@ CREATE TABLE IF NOT EXISTS kv_store (
   key TEXT PRIMARY KEY,
   value TEXT DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS company_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  changed_at TEXT DEFAULT '',
+  source TEXT DEFAULT '',
+  field TEXT DEFAULT '',
+  old_value TEXT DEFAULT '',
+  new_value TEXT DEFAULT '',
+  changed_by TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_company_changes_cid ON company_changes(company_id, id);
+
+CREATE TABLE IF NOT EXISTS alert_actions (
+  company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+  status TEXT DEFAULT 'pending',
+  owner TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  next_remind_at TEXT DEFAULT '',
+  updated_at TEXT DEFAULT '',
+  updated_by TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  category TEXT DEFAULT '其他',
+  filename TEXT DEFAULT '',
+  stored_name TEXT DEFAULT '',
+  size INTEGER DEFAULT 0,
+  mime TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  uploaded_by TEXT DEFAULT '',
+  uploaded_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_cid ON attachments(company_id, id);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT DEFAULT '',
+  applied_at TEXT DEFAULT ''
+);
 """
 
 # ---------------------------------------------------------------------------
@@ -264,6 +306,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "alerts_client_columns": column_defs.default_columns("alerts"),
         "anomalies_admin_columns": column_defs.default_columns("anomalies"),
         "anomalies_client_columns": column_defs.default_columns("anomalies"),
+        "person_alerts_admin_columns": column_defs.default_columns("person_alerts"),
+        "person_alerts_client_columns": column_defs.default_columns("person_alerts"),
         "abnormal_admin_columns": column_defs.default_columns("abnormal"),
         "jobs_admin_columns": column_defs.default_columns("jobs"),
     },
@@ -435,6 +479,64 @@ def _migrate(conn) -> None:
         pass
 
 
+def _migrate_v2(conn) -> None:
+    """客户分组/负责人/公司政务网与延期账号（仅管理端可见，不进入列表列）。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(companies)").fetchall()}
+    for name, ddl in (
+        ("group_name", "TEXT DEFAULT ''"),
+        ("owner", "TEXT DEFAULT ''"),
+        ("gov_account", "TEXT DEFAULT ''"),
+        ("gov_password", "TEXT DEFAULT ''"),
+        ("delay_account", "TEXT DEFAULT ''"),
+        ("delay_password", "TEXT DEFAULT ''"),
+    ):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE companies ADD COLUMN {name} {ddl}")
+
+
+def _migrate_v3(conn) -> None:
+    """异常名单命中处置：处理结论、处理人、处理日期、跟进备注。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(anomaly_hits)").fetchall()}
+    for name, ddl in (
+        ("resolution", "TEXT DEFAULT ''"),
+        ("handler", "TEXT DEFAULT ''"),
+        ("handled_at", "TEXT DEFAULT ''"),
+        ("follow_note", "TEXT DEFAULT ''"),
+    ):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE anomaly_hits ADD COLUMN {name} {ddl}")
+
+
+MIGRATIONS = [
+    (1, "baseline_company_columns", _migrate),
+    (2, "company_owner_group_accounts", _migrate_v2),
+    (3, "anomaly_hit_disposition", _migrate_v3),
+]
+
+
+def _run_migrations(conn) -> None:
+    """带版本号的迁移：每条只执行一次，记录在 schema_migrations。"""
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT DEFAULT '', applied_at TEXT DEFAULT '')")
+    applied = {int(r["version"]) for r in conn.execute("SELECT version FROM schema_migrations").fetchall()}
+    # 老库没有迁移记录：若 companies 已有 vip 字段，说明 v1 早已执行过，只补记录不重跑历史 UPDATE
+    if not applied:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(companies)").fetchall()}
+        if "vip" in cols:
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, name, applied_at) VALUES(1, ?, ?)",
+                ("baseline_company_columns", config.now_str()),
+            )
+            applied.add(1)
+    for version, name, fn in MIGRATIONS:
+        if version in applied:
+            continue
+        fn(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_migrations(version, name, applied_at) VALUES(?,?,?)",
+            (version, name, config.now_str()),
+        )
+
+
 def init_db() -> None:
     global _initialized
     with _INIT_LOCK:
@@ -443,7 +545,7 @@ def init_db() -> None:
         from .security import hash_password
         with get_db() as conn:
             conn.executescript(SCHEMA)
-            _migrate(conn)
+            _run_migrations(conn)
             # 默认账号
             for username, pw, role, disp, env_pw in (
                 (config.ADMIN_USERNAME, config.ADMIN_PASSWORD, "admin", "管理员", True),

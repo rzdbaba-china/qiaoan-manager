@@ -4,7 +4,7 @@
 <div class="page">
   <div class="page-head">
     <h1>资料备份与恢复</h1>
-    <div class="sub">备份内容：完整数据库（公司、详尽信息、异常名单、任务、账号、设置）。备份文件为 zip，可下载保存到本地或异地。</div>
+    <div class="sub">备份内容：完整数据库（公司、详尽信息、异常名单、任务、账号、设置）以及附件归档目录（attachments/）。备份文件为 zip，可下载保存到本地或异地。</div>
   </div>
 
   <div class="card">
@@ -30,11 +30,14 @@
 
   <div class="card">
     <h2>导出整个系统（Excel 业务数据）</h2>
-    <div class="small muted mb8">把所有公司信息、资质资格、注册人员、三类人员、特种工人、技术工人、职称人员、异常注册人员、异常公司、任务记录、系统设置（敏感字段已隐藏）汇总导出为一个多工作表 Excel，供查看、分析和存档。此文件<b>不能用于系统恢复</b>；如需完整恢复系统（含账号、设置、任务记录），请使用上方的完整备份 zip。</div>
+    <div class="small muted mb8">把所有公司信息、资质资格、注册人员、三类人员、特种工人、技术工人、职称人员、异常注册人员、异常公司、任务记录、系统设置（敏感字段已隐藏）汇总导出为一个多工作表 Excel，供查看、分析和存档。此文件<b>不能用于系统恢复</b>；如需完整恢复系统（含账号、设置、任务记录、附件归档），请使用上方的完整备份 zip。</div>
     <div class="toolbar">
-      <a class="btn primary" href="/api/admin/export-all">导出整个系统 Excel</a>
-      <span class="muted small">数据较多时生成需要一些时间，点击后请等待浏览器开始下载。</span>
+      <button class="btn primary" id="btn-export-all">后台生成整系统 Excel</button>
+      <span class="muted small">后台异步生成，不占用页面请求；生成完成后在下方「最近导出文件」下载（任务中心也可查看进度）。</span>
     </div>
+    <div id="ex-job" class="mt12"></div>
+    <div class="subhead">最近导出文件 <span class="hint" style="font-weight:400">（超过缓存保留天数的旧导出会在定期清理时自动删除）</span></div>
+    <div id="ex-list" class="small muted">加载中…</div>
   </div>
 
   <div class="card">
@@ -111,6 +114,52 @@
       setTimeout(function () { location.reload(); }, 1200);
     } catch (e) { QA.toast(e.message, 'error'); btn.disabled = false; btn.textContent = '立即备份并下载'; }
   };
+
+  // ---------- 整系统导出（后台任务异步生成） ----------
+  var exWatchStop = null;
+  async function loadExports() {
+    var box = document.getElementById('ex-list');
+    try {
+      var d = await QA.api('/api/admin/exports');
+      var items = d.items || [];
+      if (!items.length) { box.innerHTML = '<span class="muted">暂无导出文件</span>'; return; }
+      box.innerHTML = '<div class="table-wrap"><table class="data"><thead><tr><th>文件名</th><th>大小</th><th>生成时间</th><th>操作</th></tr></thead><tbody>' +
+        items.map(function (f) {
+          return '<tr><td>' + QA.esc(f.filename) + '</td><td>' + (Math.max(1, Math.round((f.size || 0) / 1024))) + ' KB</td><td>' + QA.esc(f.created_at) + '</td>' +
+            '<td><a class="btn small blue" href="' + QA.esc(f.url) + '">下载</a></td></tr>';
+        }).join('') + '</tbody></table></div>';
+    } catch (e) { box.innerHTML = '<span class="muted">加载失败：' + QA.esc(e.message) + '</span>'; }
+  }
+  function watchExportJob(jobId) {
+    if (exWatchStop) { exWatchStop(); exWatchStop = null; }
+    var box = document.getElementById('ex-job');
+    exWatchStop = QA.pollJob(jobId, function (job) {
+      box.innerHTML = QA.progressHtml(job);
+      if (job.status === 'done') {
+        if (exWatchStop) { exWatchStop(); exWatchStop = null; }
+        QA.toast(job.message || '整系统导出完成', 'success', 5000);
+        var res = job.result || {};
+        if (res.download_url) {
+          box.innerHTML += '<div class="mt8"><a class="btn small blue" href="' + QA.esc(res.download_url) + '">下载 ' + QA.esc(res.filename || '导出文件') + '</a></div>';
+          loadExports();
+        }
+      } else if (job.status === 'failed' || job.status === 'cancelled') {
+        if (exWatchStop) { exWatchStop(); exWatchStop = null; }
+        QA.toast(job.message || '导出失败', 'error', 6000);
+      }
+    }, 1500);
+  }
+  document.getElementById('btn-export-all').onclick = async function () {
+    var btn = this; btn.disabled = true;
+    try {
+      var r = await QA.api('/api/admin/export-all/jobs', { method: 'POST', body: {} });
+      QA.toast(r.message || '已创建导出任务', 'success'); watchExportJob(r.job_id);
+    } catch (e) {
+      if (e.status === 409 && e.data && e.data.active_job_id) { QA.toast(e.message, 'warn'); watchExportJob(e.data.active_job_id); }
+      else QA.toast(e.message, 'error');
+    } finally { btn.disabled = false; }
+  };
+  loadExports();
 
   document.getElementById('btn-import').onclick = async function () {
     var f = document.getElementById('imp-file').files[0];

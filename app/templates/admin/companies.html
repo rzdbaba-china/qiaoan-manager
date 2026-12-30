@@ -35,6 +35,8 @@
         <option value="">全部客户</option>
         <option value="1">仅 VIP 客户组</option>
       </select>
+      <input type="text" id="f-group" placeholder="客户分组" style="width:110px">
+      <input type="text" id="f-owner" placeholder="负责人" style="width:100px">
       <label class="inline"><input type="number" id="f-stale" min="0" style="width:70px" placeholder="30"> 天未更新</label>
       <label class="inline"><input type="checkbox" id="f-missing"> 仅信息空缺</label>
       <label class="inline">每页显示
@@ -142,7 +144,7 @@
     }
     sel.value = v;
   }
-  var S = { page: 1, q: '', status: '', alarm: '', stale_days: '', missing: false, sort: '', vip: '', ps: normalizePs(localStorage.getItem('qa_page_size') || '') };
+  var S = { page: 1, q: '', status: '', alarm: '', stale_days: '', missing: false, sort: '', vip: '', group: '', owner: '', focus: 0, ps: normalizePs(localStorage.getItem('qa_page_size') || '') };
   var selected = new Set();
   var rowsById = {};
   var jobStop = null, curJob = null;
@@ -153,6 +155,9 @@
     S.q = u.get('q') || ''; S.status = u.get('status') || ''; S.alarm = u.get('alarm') || '';
     S.stale_days = u.get('stale_days') || ''; S.sort = u.get('sort') || '';
     S.vip = u.get('vip') || '';
+    S.group = u.get('group_name') || '';
+    S.owner = u.get('owner') || '';
+    S.focus = Number(u.get('focus')) || 0;
     S.missing = u.get('missing') === '1';
     var up = normalizePs(u.get('page_size'));
     if (up) S.ps = up;
@@ -160,6 +165,8 @@
     document.getElementById('f-status').value = S.status;
     document.getElementById('f-alarm').value = S.alarm;
     document.getElementById('f-vip').value = S.vip;
+    document.getElementById('f-group').value = S.group;
+    document.getElementById('f-owner').value = S.owner;
     document.getElementById('f-stale').value = S.stale_days;
     document.getElementById('f-missing').checked = S.missing;
     document.getElementById('f-sort').value = S.sort;
@@ -174,6 +181,8 @@
     S.missing = document.getElementById('f-missing').checked;
     S.sort = document.getElementById('f-sort').value;
     S.vip = document.getElementById('f-vip').value;
+    S.group = document.getElementById('f-group').value.trim();
+    S.owner = document.getElementById('f-owner').value.trim();
   }
   function queryObj() {
     var o = {};
@@ -184,6 +193,8 @@
     if (S.missing) o.missing = '1';
     if (S.sort) o.sort = S.sort;
     if (S.vip) o.vip = S.vip;
+    if (S.group) o.group_name = S.group;
+    if (S.owner) o.owner = S.owner;
     if (S.ps) o.page_size = S.ps;
     return o;
   }
@@ -216,6 +227,13 @@
     (data.items || []).forEach(function (r) { rowsById[r.id] = r; });
     renderHead(data.columns);
     renderRows(data.items || [], data.columns);
+    if (S.focus) {
+      var ftr = document.querySelector('#tbl-body tr[data-id="' + S.focus + '"]');
+      if (ftr) {
+        ftr.classList.add('row-focus');
+        setTimeout(function () { ftr.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80);
+      }
+    }
     renderPager(data);
     var ca = document.getElementById('chk-all'); if (ca) ca.checked = false;
     summary.innerHTML = '共 <b>' + data.total + '</b> 家（筛选结果），第 ' + data.page + ' / ' + data.pages + ' 页，每页 ' + (S.ps === 'all' ? '全部（' + data.total + ' 条）' : data.page_size + ' 条');
@@ -339,7 +357,8 @@
   };
   document.getElementById('f-missing').onchange = function () { readFilters(); load(1); };
   document.getElementById('btn-reset').onclick = function () {
-    ['f-q', 'f-stale'].forEach(function (id) { document.getElementById(id).value = ''; });
+    ['f-q', 'f-stale', 'f-group', 'f-owner'].forEach(function (id) { document.getElementById(id).value = ''; });
+    S.focus = 0;
     ['f-status', 'f-alarm', 'f-sort', 'f-vip'].forEach(function (id) { document.getElementById(id).value = ''; });
     document.getElementById('f-missing').checked = false;
     readFilters(); load(1);
@@ -529,8 +548,17 @@
         '<div class="form-row"><label>电话（手动填写/修正）</label><input type="text" id="e-phone" value="' + QA.esc(row.phone || '') + '"></div>' +
         '<div class="form-row"><label>售出日期</label><input type="date" id="e-sold" value="' + QA.esc((row.sold_at || '').slice(0, 10)) + '"></div>' +
         '<div class="form-row"><label>备注</label><input type="text" id="e-note" value="' + QA.esc(row.note || '') + '"></div>' +
-        '</div><div class="form-row check mt8"><input type="checkbox" id="e-vip"' + (row.vip ? ' checked' : '') + '><label for="e-vip">加入 VIP 客户组（每天自动更新四库信息；异常名单命中与安许/资质到期前半年会在主页提示）</label></div>' +
-        '<div class="small muted mt8">提示：平台字段（资质、安许、人员等）以四库平台查询结果为准，这里仅用于手工维护的名称/法人/电话/备注等。</div>',
+        '<div class="form-row"><label>客户分组</label><input type="text" id="e-group" value="' + QA.esc(row.group_name || '') + '" placeholder="例如：河南一组 / 重点客户"></div>' +
+        '<div class="form-row"><label>负责人</label><input type="text" id="e-owner" value="' + QA.esc(row.owner || '') + '" placeholder="填写负责跟进的同事姓名"></div>' +
+        '</div>' +
+        '<div class="subhead">公司账号信息（仅管理端可见，不下发给客户端）</div>' +
+        '<div class="form-grid">' +
+        '<div class="form-row"><label>政务网账号</label><input type="text" id="e-gov-account" value="' + QA.esc(row.gov_account || '') + '" autocomplete="off"></div>' +
+        '<div class="form-row"><label>政务网密码</label><input type="text" id="e-gov-password" value="' + QA.esc(row.gov_password || '') + '" autocomplete="off"></div>' +
+        '<div class="form-row"><label>三类人员延期账号</label><input type="text" id="e-delay-account" value="' + QA.esc(row.delay_account || '') + '" autocomplete="off"></div>' +
+        '<div class="form-row"><label>三类人员延期密码</label><input type="text" id="e-delay-password" value="' + QA.esc(row.delay_password || '') + '" autocomplete="off"></div>' +
+        '</div><div class="form-row check mt8"><input type="checkbox" id="e-vip"' + (row.vip ? ' checked' : '') + '><label for="e-vip">加入 VIP 客户组（每天自动更新四库信息；异常名单命中、人员证书到期与安许/资质到期前半年会在主页提示）</label></div>' +
+        '<div class="small muted mt8">提示：平台字段（资质、安许、人员等）以四库平台查询结果为准，这里仅用于手工维护的名称/法人/电话/备注/分组/账号等信息。</div>',
       footer: '<button class="btn" data-act="cancel">取消</button><button class="btn primary" data-act="ok">保存</button>'
     });
     m.foot.querySelector('[data-act=cancel]').onclick = m.close;
@@ -539,7 +567,13 @@
         name: document.getElementById('e-name').value.trim(),
         legal_rep: document.getElementById('e-legal').value.trim(),
         note: document.getElementById('e-note').value.trim(),
-        sold_at: document.getElementById('e-sold').value.trim()
+        sold_at: document.getElementById('e-sold').value.trim(),
+        group_name: document.getElementById('e-group').value.trim(),
+        owner: document.getElementById('e-owner').value.trim(),
+        gov_account: document.getElementById('e-gov-account').value.trim(),
+        gov_password: document.getElementById('e-gov-password').value,
+        delay_account: document.getElementById('e-delay-account').value.trim(),
+        delay_password: document.getElementById('e-delay-password').value
       };
       var ph = document.getElementById('e-phone').value.trim();
       if (ph !== (row.phone || '')) body.phone = ph;
@@ -735,7 +769,9 @@
       });
       html += '</div>';
     }
+    if (!RO) html += '<div id="dt-ops"><div class="subhead">处置 / 附件 / 变更记录</div><div class="empty">加载中…</div></div>';
     m.body.innerHTML = html;
+    if (!RO) renderCompanyOps(m, cid, d);
 
     var fetchBtn = m.body.querySelector('#dt-fetch');
     if (fetchBtn) fetchBtn.onclick = function () { startDetailJob(m, cid, fetchBtn); };
@@ -746,6 +782,93 @@
       m.body.querySelectorAll('#dt-panes .tab-pane').forEach(function (p) { p.classList.toggle('active', p.getAttribute('data-pane') === b.getAttribute('data-tab')); });
     });
     if ((!has && autoFetch) || forceFetch) { if (fetchBtn) startDetailJob(m, cid, fetchBtn); }
+  }
+
+  async function renderCompanyOps(m, cid, detailData) {
+    var box = m.body.querySelector('#dt-ops');
+    if (!box) return;
+    var o;
+    try { o = await QA.api('/api/admin/companies/' + cid + '/ops'); }
+    catch (e) { box.innerHTML = '<div class="subhead">处置 / 附件 / 变更记录</div><div class="empty">加载失败：' + QA.esc(e.message) + '</div>'; return; }
+    if (!m.el.isConnected) return;
+    var c = o.company || {}, act = o.action || {};
+    var atts = o.attachments || [];
+    var changes = o.changes || [];
+    var cats = o.categories || [];
+    var ACTION_LABELS = { pending: '待处理', contacted: '已联系客户', processing: '处理中', done: '已处理', ignored: '忽略/无需处理' };
+    var h = '<div class="subhead" style="margin-top:14px">预警处置 / 客户信息</div>';
+    h += '<div class="kv mb8" style="grid-template-columns:110px 1fr 110px 1fr">' +
+      kvRow('客户分组', c.group_name) + kvRow('负责人', c.owner) +
+      kvRow('预警处置状态', ACTION_LABELS[act.status || 'pending'] || act.status || '待处理') + kvRow('处置负责人', act.owner) +
+      kvRow('处置说明', act.note) + kvRow('下次提醒', act.next_remind_at) + '</div>';
+    h += '<div class="kv mb8" style="grid-template-columns:110px 1fr 110px 1fr">' +
+      kvRow('政务网账号', c.gov_account) + kvRow('政务网密码', c.gov_password) +
+      kvRow('三类人员延期账号', c.delay_account) + kvRow('三类人员延期密码', c.delay_password) + '</div>';
+    if (detailData && detailData.company && detailData.company.id) {
+      h += '<div class="small muted mb8">账号信息可在「编辑」中修改；客户端只读账号看不到这里的内容。</div>';
+    }
+    h += '<div class="subhead">附件归档（' + atts.length + '）</div>';
+    h += '<div class="toolbar mb8">' +
+      '<select id="dt-att-cat">' + cats.map(function (x) { return '<option value="' + QA.esc(x) + '">' + QA.esc(x) + '</option>'; }).join('') + '</select>' +
+      '<input type="file" id="dt-att-file" multiple style="max-width:220px">' +
+      '<input type="text" id="dt-att-note" placeholder="附件说明（可选）" style="width:180px">' +
+      '<button class="btn small blue" id="dt-att-upload">上传归档</button></div>';
+    if (atts.length) {
+      h += '<div class="table-wrap mb8"><table class="data"><thead><tr><th>类型</th><th>文件名</th><th>大小</th><th>说明</th><th>上传时间</th><th>操作</th></tr></thead><tbody>';
+      atts.forEach(function (a) {
+        h += '<tr><td>' + QA.esc(a.category || '') + '</td><td class="wrap">' + QA.esc(a.filename || '') + '</td><td>' + Math.max(1, Math.round((a.size || 0) / 1024)) + ' KB</td>' +
+          '<td class="wrap">' + QA.esc(a.note || '') + '</td><td class="small">' + QA.esc(QA.fmtTime(a.uploaded_at)) + '</td>' +
+          '<td><a class="btn small blue" href="/api/admin/companies/' + cid + '/attachments/' + a.id + '/download">下载</a> ' +
+          '<button class="btn small danger" data-att-del="' + a.id + '">删除</button></td></tr>';
+      });
+      h += '</tbody></table></div>';
+    } else h += '<div class="small muted mb8">暂无附件。附件会随完整备份包一起进入异地备份。</div>';
+    h += '<div class="subhead">公司数据变更记录（' + changes.length + '）</div>';
+    if (changes.length) {
+      h += '<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>来源</th><th>字段</th><th>原值</th><th>新值</th></tr></thead><tbody>';
+      changes.slice(0, 30).forEach(function (ch) {
+        h += '<tr><td class="small">' + QA.esc(ch.changed_at || '') + '</td><td>' + QA.esc(ch.source || '') + '</td><td>' + QA.esc(ch.field || '') + '</td>' +
+          '<td class="wrap">' + QA.esc(ch.old_value || '—') + '</td><td class="wrap">' + QA.esc(ch.new_value || '—') + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+    } else h += '<div class="small muted">暂无变更记录（后续四库查询、详尽信息获取或人工编辑有变化时会自动记录）。</div>';
+    box.innerHTML = h;
+
+    var upBtn = box.querySelector('#dt-att-upload');
+    if (upBtn) upBtn.onclick = async function () {
+      var files = box.querySelector('#dt-att-file').files;
+      if (!files || !files.length) { QA.toast('请选择要上传的附件', 'warn'); return; }
+      var cat = box.querySelector('#dt-att-cat').value;
+      var note = box.querySelector('#dt-att-note').value.trim();
+      upBtn.disabled = true; upBtn.textContent = '上传中…';
+      var okN = 0;
+      try {
+        for (var i = 0; i < files.length; i++) {
+          var f = files[i];
+          var res = await fetch('/api/admin/companies/' + cid + '/attachments?filename=' + encodeURIComponent(f.name) +
+            '&category=' + encodeURIComponent(cat) + '&note=' + encodeURIComponent(note), {
+            method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f
+          });
+          var j = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(j.message || ('上传失败（' + res.status + '）'));
+          okN++;
+        }
+        QA.toast('已上传归档 ' + okN + ' 个附件', 'success');
+        renderCompanyOps(m, cid, detailData);
+      } catch (e) {
+        QA.toast(e.message, 'error');
+        upBtn.disabled = false; upBtn.textContent = '上传归档';
+      }
+    };
+    box.querySelectorAll('[data-att-del]').forEach(function (btn) {
+      btn.onclick = async function () {
+        if (!(await QA.confirmBox('确定删除该附件吗？删除后不可恢复。'))) return;
+        try {
+          await QA.api('/api/admin/companies/' + cid + '/attachments/' + btn.getAttribute('data-att-del'), { method: 'DELETE' });
+          QA.toast('附件已删除', 'success'); renderCompanyOps(m, cid, detailData);
+        } catch (e) { QA.toast(e.message, 'error'); }
+      };
+    });
   }
 
   function pollDetailJob(m, cid, jobId) {

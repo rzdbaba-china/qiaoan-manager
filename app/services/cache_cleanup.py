@@ -90,6 +90,20 @@ def cleanup(keep_days: int = 30, clean_detail: bool = True, clean_platform: bool
     detail_persons = 0
     platform_entries = 0
     prefetch_entries = 0
+    export_files = 0
+    try:
+        from .. import config
+        ed = config.EXPORT_DIR
+        if ed.exists():
+            for p in ed.glob("qiaoan-system-export-*.xlsx"):
+                try:
+                    if datetime.fromtimestamp(p.stat().st_mtime) < cutoff:
+                        p.unlink()
+                        export_files += 1
+                except Exception:
+                    pass
+    except Exception:
+        pass
     if clean_detail:
         try:
             with db.get_db() as conn:
@@ -132,8 +146,11 @@ def cleanup(keep_days: int = 30, clean_detail: bool = True, clean_platform: bool
             parts.append("清理过期预取数据 %d 条" % prefetch_entries)
     if clean_platform:
         parts.append("清理平台查询缓存 %d 条" % platform_entries)
+    if export_files:
+        parts.append("清理过期导出文件 %d 个" % export_files)
     summary = "；".join(parts) + "（保留最近 %d 天）" % keep_days
     return {"ok": True, "message": "缓存清理完成：" + summary, "summary": summary,
             "detail_companies": detail_companies, "detail_persons": detail_persons,
             "platform_entries": platform_entries, "prefetch_entries": prefetch_entries,
+            "export_files": export_files,
             "keep_days": keep_days, "cutoff": cutoff_str}

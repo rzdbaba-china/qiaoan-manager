@@ -10,11 +10,16 @@
 <header class="topbar">
   <div class="brand">{{ app_short }}<small>已售公司信息管理系统</small></div>
   {% if user %}
+  <div class="gsearch" id="gsearch">
+    <input type="search" id="gsearch-input" placeholder="全局搜索：公司名称 / 信用代码 / 法人 / 电话 / 备注" autocomplete="off" aria-label="全局搜索">
+    <div class="gsearch-drop" id="gsearch-drop" style="display:none"></div>
+  </div>
   <nav>
     {% if user.role == 'admin' %}
     <a href="/admin" class="{{ 'active' if active == 'dashboard' else '' }}">仪表盘</a>
     <a href="/admin/companies" class="{{ 'active' if active == 'companies' else '' }}">公司列表</a>
     <a href="/admin/alerts" class="{{ 'active' if active == 'alerts' else '' }}">到期预警</a>
+    <a href="/admin/person-alerts" class="{{ 'active' if active == 'person_alerts' else '' }}">人员证书预警</a>
     <a href="/admin/anomalies" class="{{ 'active' if active == 'anomalies' else '' }}">异常人员名单</a>
     <a href="/admin/abnormal" class="{{ 'active' if active == 'abnormal' else '' }}">异常公司{% if abnormal_count %} <span class="pill red">{{ abnormal_count }}</span>{% endif %}</a>
     <a href="/admin/jobs" class="{{ 'active' if active == 'jobs' else '' }}">任务中心</a>
@@ -24,6 +29,7 @@
     {# 客户端：只读查询页面（无仪表盘/任务中心，首页直接为公司列表） #}
     <a href="/admin/companies" class="{{ 'active' if active == 'companies' else '' }}">公司列表</a>
     <a href="/admin/alerts" class="{{ 'active' if active == 'alerts' else '' }}">到期预警</a>
+    <a href="/admin/person-alerts" class="{{ 'active' if active == 'person_alerts' else '' }}">人员证书预警</a>
     <a href="/admin/anomalies" class="{{ 'active' if active == 'anomalies' else '' }}">异常人员名单</a>
     {% endif %}
   </nav>
@@ -37,6 +43,52 @@
 {% block body %}{% endblock %}
 <div id="toast-box"></div>
 <script src="/static/app.js?v={{ version }}"></script>
+{% if user %}
+<script>
+/* 全局搜索：按信用代码/公司名称/法人/电话/备注定位公司，点击后进入公司列表并高亮定位 */
+(function () {
+  var inp = document.getElementById('gsearch-input');
+  var drop = document.getElementById('gsearch-drop');
+  if (!inp || !drop) return;
+  var timer = null, seq = 0;
+  function hide() { drop.style.display = 'none'; }
+  function render(d) {
+    var items = d.items || [];
+    if (!items.length) {
+      drop.innerHTML = '<div class="gsearch-empty">未找到匹配的公司</div>';
+      drop.style.display = 'block'; return;
+    }
+    drop.innerHTML = items.map(function (r) {
+      var title = r.name || r.credit_code;
+      var meta = r.credit_code + (r.legal_rep ? ' · 法人 ' + r.legal_rep : '') + (r.phone ? ' · ' + r.phone : '');
+      var tags = (r.vip ? '<span class="pill purple">VIP</span> ' : '') + (r.is_abnormal ? '<span class="pill red">异常公司</span> ' : '') +
+        (r.owner ? '<span class="pill gray">负责人 ' + QA.esc(r.owner) + '</span>' : '');
+      return '<a class="gsearch-item" href="/admin/companies?focus=' + r.id + '&q=' + encodeURIComponent(r.credit_code || title) + '">' +
+        '<div class="gsearch-name">' + QA.esc(title) + ' ' + tags + '</div>' +
+        '<div class="gsearch-meta">' + QA.esc(meta) + '</div></a>';
+    }).join('') + (d.total > items.length ? '<div class="gsearch-empty">共 ' + d.total + ' 家匹配，仅显示前 ' + items.length + ' 家，请补充关键词</div>' : '');
+    drop.style.display = 'block';
+  }
+  async function run() {
+    var q = inp.value.trim();
+    if (!q) { hide(); return; }
+    var my = ++seq;
+    try {
+      var d = await QA.api('/api/global-search?q=' + encodeURIComponent(q));
+      if (my !== seq) return;
+      render(d);
+    } catch (e) { if (my === seq) { drop.innerHTML = '<div class="gsearch-empty">搜索失败：' + QA.esc(e.message) + '</div>'; drop.style.display = 'block'; } }
+  }
+  inp.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 250); });
+  inp.addEventListener('focus', function () { if (inp.value.trim()) run(); });
+  inp.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { hide(); inp.blur(); }
+    if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); run(); }
+  });
+  document.addEventListener('click', function (e) { if (!document.getElementById('gsearch').contains(e.target)) hide(); });
+})();
+</script>
+{% endif %}
 {% if user and user.role != 'admin' %}
 <script>
 /* 客户端只读：除电话外禁止选中 / 复制 / 右键 / 拖拽 / 另存（前端防护，服务端同步限制写操作） */

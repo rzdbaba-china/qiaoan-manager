@@ -70,8 +70,35 @@
     </div>
     {% endif %}
 
-    {% if not vip_info.anomaly and not vip_info.expiry %}
-    <div class="empty">VIP 客户组目前没有异常名单命中，也没有 {{ vip_info.remind_days }} 天内到期（含已过期）的安许或资质。</div>
+    {% if vip_persons and vip_persons['items'] %}
+    <div class="banner warn" style="margin-bottom:10px">
+      <span><b>VIP 客户组人员证书到期提醒：</b>已过期 <b>{{ vip_persons.stats.vip_expired }}</b> 条，180 天内到期/已过期共 <b>{{ vip_persons.stats.vip_d180 }}</b> 条</span>
+      <a class="btn small" href="/admin/person-alerts?vip=1&status=warning">查看人员证书预警中心</a>
+    </div>
+    <div class="table-wrap" style="margin-bottom:12px">
+      <table class="data">
+        <thead><tr><th>VIP 公司名称</th><th>人员姓名</th><th>人员类别</th><th>证书类别 / 专业</th><th>证书编号</th><th>有效期至</th><th>剩余天数</th><th>状态</th></tr></thead>
+        <tbody>
+        {% for p in vip_persons['items'][:30] %}
+        <tr class="{{ 'row-danger' if p.days_left < 0 else 'row-warn' }}">
+          <td><b>{{ p.company_name or p.credit_code }}</b></td>
+          <td>{{ p.personname }}</td>
+          <td>{{ p.kind_label }}</td>
+          <td>{{ p.cert_category or '' }}{% if p.post %} / {{ p.post }}{% endif %}</td>
+          <td style="font-family:Consolas,monospace">{{ p.cert_no or '—' }}</td>
+          <td>{{ p.valid_until or '—' }}</td>
+          <td>{% if p.days_left < 0 %}<span class="pill red">已过期 {{ -p.days_left }} 天</span>{% else %}<span class="pill {{ 'red' if p.days_left <= 30 else 'amber' }}">{{ p.days_left }} 天</span>{% endif %}</td>
+          <td>{{ p.status_text }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if vip_persons['items']|length > 30 %}<div class="small muted mb8">仅显示最紧急的前 30 条，共 {{ vip_persons['items']|length }} 条，请到人员证书预警中心查看全部。</div>{% endif %}
+    {% endif %}
+
+    {% if not vip_info.anomaly and not vip_info.expiry and not (vip_persons and vip_persons['items']) %}
+    <div class="empty">VIP 客户组目前没有异常名单命中、人员证书到期，也没有 {{ vip_info.remind_days }} 天内到期（含已过期）的安许或资质。</div>
     {% endif %}
   </div>
   {% endif %}
@@ -90,6 +117,8 @@
     <a class="stat" href="/admin/companies?alarm=any"><div class="num">{{ stats.no_phone }}</div><div class="lbl">暂无电话</div></a>
     <a class="stat purple" href="/admin/anomalies?only_hits=1"><div class="num">{{ anomaly_stats.new_hits }}</div><div class="lbl">异常名单新命中（共 {{ anomaly_stats.hits }}）</div></a>
     <a class="stat purple" href="/admin/companies?vip=1"><div class="num">{{ stats.vip_total }}</div><div class="lbl">VIP 客户组</div></a>
+    <a class="stat red" href="/admin/person-alerts?vip=1&status=expired"><div class="num">{{ vip_persons.stats.vip_expired if vip_persons else 0 }}</div><div class="lbl">VIP 人员证书已过期</div></a>
+    <a class="stat amber" href="/admin/person-alerts?vip=1&status=warning"><div class="num">{{ vip_persons.stats.vip_d180 if vip_persons else 0 }}</div><div class="lbl">VIP 人员证书 180 天内到期</div></a>
     {% if not readonly %}
     <a class="stat red" href="/admin/abnormal"><div class="num">{{ stats.abnormal }}</div><div class="lbl">异常公司（待人工处理）</div></a>
     {% endif %}
@@ -140,6 +169,31 @@
       <div class="empty">暂无通知</div>
       {% endif %}
     </div>
+  </div>
+
+  <div class="card">
+    <h2>最近公司数据变更 <span class="hint">（四库查询 / 详尽信息 / 人工编辑产生的关键字段变化）</span></h2>
+    {% if recent_changes %}
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr><th>时间</th><th>公司名称</th><th>来源</th><th>字段</th><th>原值</th><th>新值</th></tr></thead>
+        <tbody>
+        {% for c in recent_changes %}
+        <tr>
+          <td class="small">{{ c.changed_at }}</td>
+          <td>{{ c.company_name or c.credit_code or ('#' ~ c.company_id) }}</td>
+          <td>{{ c.source }}</td>
+          <td>{{ c.field }}</td>
+          <td class="wrap">{{ c.old_value or '—' }}</td>
+          <td class="wrap">{{ c.new_value or '—' }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">暂无公司数据变更记录。后续四库查询、详尽信息获取或人工编辑发现字段变化时会自动记录在此。</div>
+    {% endif %}
   </div>
 
   <div class="card">

@@ -117,6 +117,68 @@ class CoreTests(unittest.TestCase):
             meta = json.loads(zf.read("meta.json").decode("utf-8"))
             self.assertEqual(meta["version"], config.VERSION)
 
+    def test_05_v22_features(self):
+        import time
+        from app.services import anomaly, jobs, ops
+        with db.get_db() as conn:
+            vers = {int(r["version"]) for r in conn.execute("SELECT version FROM schema_migrations").fetchall()}
+        self.assertTrue({1, 2, 3}.issubset(vers), vers)
+
+        code = "91000000000000001T"
+        companies.add_companies([code], username="tester")
+        comp = companies.get_company_by_code(code)
+        cid = comp["id"]
+        companies.update_company(cid, {"name": "测试公司二", "group_name": "测试分组", "owner": "测试负责人",
+                                       "gov_account": "acct-demo", "gov_password": "pw-demo"}, "tester")
+        companies.set_vip([cid], True)
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO company_persons(company_id, kind, seq, name, cert_no, valid_until, extra_json) VALUES(?,?,?,?,?,?,?)",
+                (cid, "three_types", 1, "测试人甲", "T-EXPIRED", "2020-01-01", "{}"))
+            conn.execute(
+                "INSERT INTO company_persons(company_id, kind, seq, name, cert_no, valid_until, extra_json) VALUES(?,?,?,?,?,?,?)",
+                (cid, "three_types", 2, "测试人乙", "T-OK", "2099-01-01", "{}"))
+        pa = ops.person_alerts(vip_only=True, status="warning")
+        mine = [x for x in pa["items"] if x["company_id"] == cid]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["status_text"], "已过期")
+        self.assertLess(mine[0]["days_left"], 0)
+
+        act = ops.save_action(cid, status="contacted", owner="测试负责人", note="已联系", username="tester")
+        self.assertEqual(act["status"], "contacted")
+        self.assertEqual(ops.get_action(cid)["owner"], "测试负责人")
+        self.assertTrue(ops.list_changes(cid))
+        att = ops.save_attachment(cid, "测试附件.txt", "沟通记录", b"hello-attachment", note="单测", username="tester")
+        self.assertEqual(len(ops.list_attachments(cid)), 1)
+        self.assertTrue((ops.ATTACHMENT_DIR / str(cid) / att["stored_name"]).exists())
+        bres = backup.create_backup(kind="manual", username="tester", note="v22 unittest")
+        with zipfile.ZipFile(bres["path"]) as zf:
+            self.assertTrue(any(n == "attachments/%d/%s" % (cid, att["stored_name"]) for n in zf.namelist()))
+
+        job = jobs.create_job("export", "整系统导出", {}, None, created_by="tester")
+        for _ in range(80):
+            j = jobs.get_job(job["id"], with_items=False, with_logs=False)
+            if j and j["status"] in ("done", "failed", "cancelled"):
+                break
+            time.sleep(0.25)
+        j = jobs.get_job(job["id"], with_items=False, with_logs=False)
+        self.assertEqual(j["status"], "done", j.get("message"))
+        self.assertTrue(j["result"].get("filename"))
+        self.assertTrue((config.EXPORT_DIR / j["result"]["filename"]).exists())
+
+        with db.get_db() as conn:
+            hit = conn.execute("SELECT company_id FROM anomaly_hits WHERE anomaly_id='a1'").fetchone()
+        anomaly.ack_hits(ids=["a1"], resolution="已联系整改", handler="测试员", follow_note="待复查")
+        res = anomaly.list_anomalies(only_hits=True, company_id=hit["company_id"] if hit else None, page_size=100)
+        hit_items = [x for x in res["items"] if x.get("resolution") == "已联系整改"]
+        self.assertTrue(hit_items)
+        raw = export.anomaly_xlsx_bytes(hit_items)
+        wb = load_workbook(io.BytesIO(raw), read_only=True)
+        headers = [c.value for c in next(wb.active.iter_rows(min_row=1, max_row=1))]
+        for h in ("处置结论", "处理人", "处理日期", "跟进备注"):
+            self.assertIn(h, headers)
+        wb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

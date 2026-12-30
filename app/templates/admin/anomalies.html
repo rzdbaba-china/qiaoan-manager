@@ -118,6 +118,10 @@
       return r.is_hit ? '<b style="color:#b91c1c">' + QA.esc(r.company_name || ('#' + r.hit_company_id)) + '</b>' + (r.hit_vip ? ' <span class="pill purple">VIP</span>' : '') : '<span class="muted">—</span>';
     }
     if (key === 'hit_status') return hitStatusHtml(r);
+    if (key === 'resolution') return r.resolution ? QA.esc(r.resolution) : '<span class="muted">—</span>';
+    if (key === 'handler') return r.handler ? QA.esc(r.handler) : '<span class="muted">—</span>';
+    if (key === 'handled_at') return r.handled_at ? QA.esc((r.handled_at || '').slice(0, 16)) : '<span class="muted">—</span>';
+    if (key === 'follow_note') return r.follow_note ? '<span class="wrap">' + QA.esc(r.follow_note) + '</span>' : '<span class="muted">—</span>';
     return QA.cell(key, r);
   }
   function wrapCls(key) { return (key === 'corpname' || key === 'label_reasons') ? ' class="wrap"' : ''; }
@@ -171,7 +175,7 @@
       var hitCls = r.is_hit ? (r.hit_is_new ? 'row-danger' : 'row-warn') : '';
       html += '<tr class="' + hitCls + '">';
       COLS.forEach(function (c) { html += '<td' + wrapCls(c.key) + '>' + cellHtml(c.key, r) + '</td>'; });
-      if (!RO) html += '<td>' + (r.is_hit && !r.hit_ack ? '<button class="btn small" data-ack="' + r.id + '">标记已处理</button>' : '') + '</td>';
+      if (!RO) html += '<td>' + (r.is_hit ? '<button class="btn small' + (r.hit_ack ? '' : ' blue') + '" data-ack="' + r.id + '">' + (r.hit_ack ? '修改处置' : '标记已处理') + '</button>' : '') + '</td>';
       html += '</tr>';
     });
     tb.innerHTML = html || '<tr><td colspan="' + colCount() + '" class="empty">' + (RO ? '暂无数据' : '暂无数据。可点击上方「开始 / 续跑：全量同步异常名单」从平台拉取。') + '</td></tr>';
@@ -229,21 +233,50 @@
     });
   };
 
+  var CUR_USER = {{ (user.display_name or user.username)|tojson }};
+  function todayStr() {
+    var d = new Date(), p = function (x) { return (x < 10 ? '0' : '') + x; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function openDisposition(opt) {
+    // opt: {ids:[...]} 或 {all:true}
+    var target = opt.all ? '全部命中记录' : ('选中的 ' + opt.ids.length + ' 条命中记录');
+    var m = QA.modal({
+      title: '异常命中处置 · ' + target, size: 'mid',
+      body: '<div class="form-grid">' +
+        '<div class="form-row"><label>处置结论</label><input type="text" id="dp-resolution" list="dp-resolution-list" placeholder="例如：已联系本人整改 / 已注销注册 / 已提交申诉"></div>' +
+        '<div class="form-row"><label>处理人</label><input type="text" id="dp-handler" value="' + QA.esc(CUR_USER || '') + '"></div>' +
+        '<div class="form-row"><label>处理日期</label><input type="date" id="dp-date" value="' + todayStr() + '"></div>' +
+        '</div><datalist id="dp-resolution-list"><option value="已联系本人整改"><option value="已注销注册"><option value="已提交申诉"><option value="平台误标注"><option value="其他"></datalist>' +
+        '<div class="form-row mt12"><label>跟进备注</label><textarea id="dp-note" rows="4" placeholder="记录沟通情况、申诉进度、后续跟进计划"></textarea></div>' +
+        '<div class="small muted mt8">处置信息将随「异常命中申诉清单」一起导出，避免只看到命中却不知道处理到哪一步。</div>',
+      footer: '<button class="btn" data-act="cancel">取消</button><button class="btn primary" data-act="ok">保存并标记已处理</button>'
+    });
+    m.foot.querySelector('[data-act=cancel]').onclick = m.close;
+    m.foot.querySelector('[data-act=ok]').onclick = async function () {
+      var body = {
+        resolution: document.getElementById('dp-resolution').value.trim(),
+        handler: document.getElementById('dp-handler').value.trim(),
+        handled_at: document.getElementById('dp-date').value,
+        follow_note: document.getElementById('dp-note').value.trim()
+      };
+      if (!body.resolution) { QA.toast('请填写处置结论', 'warn'); return; }
+      if (opt.all) body.all = true; else body.ids = opt.ids;
+      try {
+        var r = await QA.api('/api/admin/anomalies/ack', { method: 'POST', body: body });
+        QA.toast(r.message, 'success'); m.close(); load();
+      } catch (ex) { QA.toast(ex.message, 'error'); }
+    };
+  }
   if (!RO) {
   document.getElementById('tb').addEventListener('click', async function (e) {
     var b = e.target.closest('button[data-ack]');
     if (!b) return;
-    try {
-      var r = await QA.api('/api/admin/anomalies/ack', { method: 'POST', body: { ids: [Number(b.getAttribute('data-ack'))] } });
-      QA.toast(r.message, 'success'); load();
-    } catch (ex) { QA.toast(ex.message, 'error'); }
+    openDisposition({ ids: [Number(b.getAttribute('data-ack'))] });
   });
   document.getElementById('btn-ack-all').onclick = async function () {
-    if (!(await QA.confirmBox('确定把所有「命中我司已售公司」的异常记录都标记为已处理吗？'))) return;
-    try {
-      var r = await QA.api('/api/admin/anomalies/ack', { method: 'POST', body: { all: true } });
-      QA.toast(r.message, 'success'); load();
-    } catch (ex) { QA.toast(ex.message, 'error'); }
+    if (!(await QA.confirmBox('确定把所有「命中我司已售公司」的异常记录都标记为已处理吗？可以填写统一的处置结论/处理人/备注，之后单条可再修改。'))) return;
+    openDisposition({ all: true });
   };
 
   // ---------- 同步任务 ----------

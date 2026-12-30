@@ -66,7 +66,8 @@ def add_companies(codes: list[str], username: str = "", note: str = "") -> dict:
 
 
 def update_company(cid: int, data: dict, username: str = "") -> Optional[dict]:
-    allowed = ["name", "legal_rep", "note", "sold_at", "phone", "phones", "phone_source"]
+    allowed = ["name", "legal_rep", "note", "sold_at", "phone", "phones", "phone_source",
+               "group_name", "owner", "gov_account", "gov_password", "delay_account", "delay_password"]
     sets, vals = [], []
     for k in allowed:
         if k in data and data[k] is not None:
@@ -87,7 +88,15 @@ def update_company(cid: int, data: dict, username: str = "") -> Optional[dict]:
     vals.append(config.now_str())
     vals.append(cid)
     with db.get_db() as conn:
+        old_row = conn.execute("SELECT * FROM companies WHERE id=?", (cid,)).fetchone()
+        old = dict(old_row) if old_row else {}
         conn.execute(f"UPDATE companies SET {', '.join(sets)} WHERE id=?", vals)
+        try:
+            from . import ops
+            newmap = {k: str(data[k]).strip() for k in allowed if k in data and data[k] is not None}
+            ops.record_changes(conn, cid, old, newmap, source="人工编辑", changed_by=username or "")
+        except Exception:
+            pass
     return get_company(cid)
 
 
@@ -141,6 +150,7 @@ def apply_fetch_result(cid: int, rec: dict) -> dict:
             conn.execute(f"UPDATE companies SET {', '.join(sets)} WHERE id=?", vals)
             return {"ok": True, "status": status, "abnormal": not has_info}
         sets, vals = [], []
+        newmap = {}
         for k in FETCH_FIELDS:
             if k not in rec:
                 continue
@@ -160,6 +170,7 @@ def apply_fetch_result(cid: int, rec: dict) -> dict:
                     v = 0
             sets.append(f"{k}=?")
             vals.append("" if v is None else v)
+            newmap[k] = "" if v is None else v
         sets += ["fetched_at=?", "last_attempt_at=?", "fetch_status=?", "last_error=?", "updated_at=?"]
         vals += [now, now, status, err[:500], now]
         # 本次查到了有效信息：若此前在「异常公司」中，自动移出恢复正常
@@ -170,6 +181,11 @@ def apply_fetch_result(cid: int, rec: dict) -> dict:
             vals += [0, "", ""]
         vals.append(cid)
         conn.execute(f"UPDATE companies SET {', '.join(sets)} WHERE id=?", vals)
+        try:
+            from . import ops
+            ops.record_changes(conn, cid, old, newmap, source="四库查询")
+        except Exception:
+            pass
     return {"ok": True, "status": status}
 
 
@@ -310,6 +326,8 @@ def filter_rows(rows: list[dict], params: dict, today: Optional[date] = None) ->
     missing = str(params.get("missing") or "").strip() in ("1", "true", "yes")
     vip_f = str(params.get("vip") or "").strip() in ("1", "true", "yes")
     abnormal_f = str(params.get("abnormal") or "").strip().lower()
+    group_f = (params.get("group_name") or "").strip()
+    owner_f = (params.get("owner") or "").strip()
     out = []
     for r in rows:
         if abnormal_f in ("1", "true", "yes"):
@@ -320,8 +338,14 @@ def filter_rows(rows: list[dict], params: dict, today: Optional[date] = None) ->
                 continue
         if vip_f and not r.get("vip"):
             continue
+        if group_f and (r.get("group_name") or "") != group_f:
+            continue
+        if owner_f and owner_f not in (r.get("owner") or ""):
+            continue
         if q:
-            hay = " ".join(str(r.get(k) or "") for k in ("name", "credit_code", "legal_rep", "phone", "phones", "qual_cert_nos", "safety_cert_no")).lower()
+            hay = " ".join(str(r.get(k) or "") for k in (
+                "name", "credit_code", "legal_rep", "phone", "phones", "note",
+                "qual_cert_nos", "safety_cert_no", "group_name", "owner")).lower()
             if q not in hay:
                 continue
         if status and (r.get("fetch_status") or "") != status:

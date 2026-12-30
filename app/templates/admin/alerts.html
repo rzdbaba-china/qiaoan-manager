@@ -14,7 +14,15 @@
 
   <div class="card" style="padding:12px 14px">
     <div class="toolbar">
-      <input type="search" id="kw" placeholder="搜索公司名称 / 信用代码 / 证书编号" style="width:300px">
+      <input type="search" id="kw" placeholder="搜索公司名称 / 信用代码 / 证书编号 / 负责人 / 分组" style="width:300px">
+      <select id="f-action">
+        <option value="">全部处置状态</option>
+        <option value="pending">待处理</option>
+        <option value="contacted">已联系客户</option>
+        <option value="processing">处理中</option>
+        <option value="done">已处理</option>
+        <option value="ignored">忽略/无需处理</option>
+      </select>
       <button class="btn primary" id="btn-search">查询</button>
       <button class="btn" id="btn-columns">显示列设置</button>
       <span id="filter-tip" class="small muted"></span>
@@ -44,17 +52,27 @@
   var COLS = COL_META.columns || [];
   var ALL_ITEMS = [];
   var CUR_FILTER = 'all';
+  var ACTION_FILTER = '';
   var FILTER_LABELS = {
-    all: '全部预警', safety: '安许预警', qual: '资质预警',
-    both: '安许与资质同时预警', urgent: '紧急（≤7天或已过期）', expired: '已过期'
+    all: '全部预警', safety: '安许预警', qual: '资质预警', both: '安许与资质同时预警',
+    urgent: '紧急（≤7天或已过期）', expired: '已过期', safety_expired: '安许已过期',
+    qual_expired: '资质已过期', no_safety: '无安许', no_qual: '无资质', insufficient: '注册人员不足'
   };
+  var ACTION_LABELS = { pending: '待处理', contacted: '已联系客户', processing: '处理中', done: '已处理', ignored: '忽略/无需处理' };
+  var ACTION_PILL = { pending: 'gray', contacted: 'blue', processing: 'amber', done: 'green', ignored: 'gray' };
+
   function matchFilter(r, f) {
     var sl = r.safety_alert ? r.safety_alert.level : 0, ql = r.qual_alert ? r.qual_alert.level : 0;
     if (f === 'safety') return sl >= 1;
     if (f === 'qual') return ql >= 1;
     if (f === 'both') return sl >= 1 && ql >= 1;
     if (f === 'urgent') return sl >= 3 || ql >= 3;
-    if (f === 'expired') return sl >= 4 || ql >= 4;
+    if (f === 'expired') return sl >= 4 || ql >= 4 || r.safety_expired || r.qual_expired;
+    if (f === 'safety_expired') return !!r.safety_expired;
+    if (f === 'qual_expired') return !!r.qual_expired;
+    if (f === 'no_safety') return !!r.no_safety;
+    if (f === 'no_qual') return !!r.no_qual;
+    if (f === 'insufficient') return !!r.insufficient;
     return true;
   }
   function cellHtml(key, r) {
@@ -73,64 +91,114 @@
   }
   function renderHead() {
     var row = document.getElementById('th-row');
-    row.innerHTML = COLS.map(function (c) { return '<th>' + QA.esc(c.label) + '</th>'; }).join('');
+    var html = COLS.map(function (c) { return '<th>' + QA.esc(c.label) + '</th>'; }).join('');
+    html += '<th>处置状态</th>' + (RO ? '' : '<th>操作</th>');
+    row.innerHTML = html;
   }
+  function colCount() { return COLS.length + (RO ? 1 : 2); }
   function renderTable() {
     var tb = document.getElementById('tb');
-    var items = ALL_ITEMS.filter(function (r) { return matchFilter(r, CUR_FILTER); });
+    var items = ALL_ITEMS.filter(function (r) {
+      if (!matchFilter(r, CUR_FILTER)) return false;
+      if (ACTION_FILTER) {
+        var st = r.action_status || 'pending';
+        if (ACTION_FILTER === 'pending') return !r.has_action || st === 'pending';
+        return st === ACTION_FILTER;
+      }
+      return true;
+    });
     var html = '';
     items.forEach(function (r) {
       var sl = r.safety_alert ? r.safety_alert.level : 0, ql = r.qual_alert ? r.qual_alert.level : 0;
-      var cls = (sl >= 4 || ql >= 4) ? 'row-danger' : 'row-warn';
+      var cls = (sl >= 4 || ql >= 4 || r.safety_expired || r.qual_expired) ? 'row-danger' : 'row-warn';
       html += '<tr class="' + cls + '">';
       COLS.forEach(function (c) { html += '<td>' + cellHtml(c.key, r) + '</td>'; });
+      var st = r.action_status || 'pending';
+      html += '<td><span class="pill ' + (ACTION_PILL[st] || 'gray') + '">' + QA.esc(r.action_status_label || ACTION_LABELS[st] || st) + '</span>' +
+        (r.action_owner ? '<div class="small muted">' + QA.esc(r.action_owner) + '</div>' : '') + '</td>';
+      if (!RO) {
+        html += '<td><button class="btn small blue" data-dispose="' + r.id + '">' + (r.has_action ? '修改处置' : '预警处置') + '</button></td>';
+      }
       html += '</tr>';
     });
-    tb.innerHTML = html || '<tr><td colspan="' + Math.max(1, COLS.length) + '" class="empty">' + (CUR_FILTER === 'all' ? '当前阈值范围内没有需要预警的公司' : '当前筛选条件下没有公司') + '</td></tr>';
+    tb.innerHTML = html || '<tr><td colspan="' + colCount() + '" class="empty">' + (CUR_FILTER === 'all' ? '当前阈值范围内没有需要预警的公司' : '当前筛选条件下没有公司') + '</td></tr>';
     document.getElementById('filter-tip').textContent = '当前筛选：' + FILTER_LABELS[CUR_FILTER] + '（' + items.length + ' 家）';
   }
   function renderStats() {
-    var counts = { all: ALL_ITEMS.length, safety: 0, qual: 0, both: 0, urgent: 0, expired: 0 };
-    ALL_ITEMS.forEach(function (r) {
-      ['safety', 'qual', 'both', 'urgent', 'expired'].forEach(function (f) {
-        if (matchFilter(r, f)) counts[f]++;
-      });
-    });
     var defs = [
-      ['all', '', '预警范围内公司数', ''],
-      ['safety', 'amber', '安许预警', ''],
-      ['qual', 'orange', '资质预警', ''],
-      ['both', '', '安许与资质同时预警', ''],
-      ['urgent', 'orange', '紧急（≤7天或已过期）', ''],
-      ['expired', 'red', '已过期', '']
+      ['all', '', '全部预警公司', 'all'], ['safety', 'amber', '安许预警', 'safety'],
+      ['qual', 'orange', '资质预警', 'qual'], ['both', '', '安许与资质同时预警', 'both'],
+      ['urgent', 'orange', '紧急（≤7天或已过期）', 'urgent'], ['expired', 'red', '已过期', 'expired'],
+      ['safety_expired', 'red', '安许已过期', 'safety_expired'], ['qual_expired', 'red', '资质已过期', 'qual_expired'],
+      ['no_safety', 'amber', '无安许', 'no_safety'], ['no_qual', 'amber', '无资质', 'no_qual'],
+      ['insufficient', 'orange', '注册人员不足', 'insufficient']
     ];
+    var counts = {};
+    defs.forEach(function (d) {
+      counts[d[0]] = ALL_ITEMS.filter(function (r) { return matchFilter(r, d[3]); }).length;
+    });
     var box = document.getElementById('alert-stats');
     box.innerHTML = defs.map(function (d) {
-      var f = d[0];
-      var active = CUR_FILTER === f ? ' active' : '';
-      return '<div class="stat ' + d[1] + active + '" data-filter="' + f + '" title="点击筛选下方列表">' +
-        '<div class="num">' + counts[f] + '</div><div class="lbl">' + d[2] + '</div></div>';
+      var active = CUR_FILTER === d[0] ? ' active' : '';
+      return '<div class="stat ' + d[1] + active + '" data-filter="' + d[0] + '" title="点击筛选下方列表">' +
+        '<div class="num">' + counts[d[0]] + '</div><div class="lbl">' + d[2] + '</div></div>';
     }).join('');
     box.querySelectorAll('[data-filter]').forEach(function (el) {
       el.onclick = function () {
         var f = el.getAttribute('data-filter');
         CUR_FILTER = (f === CUR_FILTER && f !== 'all') ? 'all' : f;
-        renderStats();
-        renderTable();
+        renderStats(); renderTable();
       };
     });
   }
   async function load() {
     var kw = document.getElementById('kw').value.trim();
     var tb = document.getElementById('tb');
-    tb.innerHTML = '<tr><td colspan="' + Math.max(1, COLS.length) + '" class="empty">加载中…</td></tr>';
+    tb.innerHTML = '<tr><td colspan="' + colCount() + '" class="empty">加载中…</td></tr>';
     var d;
     try { d = await QA.api('/api/admin/alerts?keyword=' + encodeURIComponent(kw)); }
-    catch (e) { tb.innerHTML = '<tr><td colspan="' + Math.max(1, COLS.length) + '" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
+    catch (e) { tb.innerHTML = '<tr><td colspan="' + colCount() + '" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
     ALL_ITEMS = d.items || [];
-    renderHead();
-    renderStats();
-    renderTable();
+    renderHead(); renderStats(); renderTable();
+  }
+  function openDispose(r) {
+    var st = r.action_status || 'pending';
+    var opts = Object.keys(ACTION_LABELS).map(function (k) {
+      return '<option value="' + k + '"' + (k === st ? ' selected' : '') + '>' + ACTION_LABELS[k] + '</option>';
+    }).join('');
+    var m = QA.modal({
+      title: '预警处置 · ' + (r.name || r.credit_code), size: 'mid',
+      body: '<div class="form-grid">' +
+        '<div class="form-row"><label>处置状态</label><select id="ad-status">' + opts + '</select></div>' +
+        '<div class="form-row"><label>处置负责人</label><input type="text" id="ad-owner" value="' + QA.esc(r.action_owner || '') + '" placeholder="填写负责人姓名"></div>' +
+        '<div class="form-row"><label>下次提醒日期（可选）</label><input type="date" id="ad-next" value="' + QA.esc((r.next_remind_at || '').slice(0, 10)) + '"></div>' +
+        '</div><div class="form-row mt12"><label>处置说明 / 跟进备注</label><textarea id="ad-note" rows="4" placeholder="例如：已联系客户办理安许延续，材料已提交">' + QA.esc(r.action_note || '') + '</textarea></div>' +
+        '<div class="small muted mt8">处置信息按公司保存；导出预警/申诉清单时同样可带上。</div>',
+      footer: '<button class="btn" data-act="cancel">取消</button><button class="btn primary" data-act="ok">保存处置</button>'
+    });
+    m.foot.querySelector('[data-act=cancel]').onclick = m.close;
+    m.foot.querySelector('[data-act=ok]').onclick = async function () {
+      try {
+        var res = await QA.api('/api/admin/alert-actions/' + r.id, {
+          method: 'POST', body: {
+            status: document.getElementById('ad-status').value,
+            owner: document.getElementById('ad-owner').value.trim(),
+            note: document.getElementById('ad-note').value.trim(),
+            next_remind_at: document.getElementById('ad-next').value
+          }
+        });
+        QA.toast(res.message || '已保存', 'success'); m.close(); load();
+      } catch (e) { QA.toast(e.message, 'error'); }
+    };
+  }
+  if (!RO) {
+    document.getElementById('tb').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-dispose]');
+      if (!b) return;
+      var id = Number(b.getAttribute('data-dispose'));
+      var r = ALL_ITEMS.find(function (x) { return x.id === id; });
+      if (r) openDispose(r);
+    });
   }
   document.getElementById('btn-columns').onclick = function () {
     QA.openColumnSettings({
@@ -143,6 +211,7 @@
     });
   };
   document.getElementById('btn-search').onclick = load;
+  document.getElementById('f-action').addEventListener('change', function () { ACTION_FILTER = this.value; renderTable(); });
   document.getElementById('kw').addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
   renderHead();
   load();

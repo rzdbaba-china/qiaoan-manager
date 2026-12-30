@@ -48,6 +48,15 @@ def create_backup(kind: str = "manual", username: str = "", note: str = "") -> d
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(tmp_db, "qiaoan.db")
         zf.writestr("settings.json", json.dumps(settings, ensure_ascii=False, indent=2))
+        # 附件归档一并纳入备份包（异地备份请下载/拷贝本 zip）
+        from . import ops
+        if ops.ATTACHMENT_DIR.exists():
+            for fp in ops.ATTACHMENT_DIR.rglob("*"):
+                if fp.is_file():
+                    try:
+                        zf.write(fp, "attachments/" + fp.relative_to(ops.ATTACHMENT_DIR).as_posix())
+                    except Exception:
+                        pass
         zf.writestr("meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
     try:
         tmp_db.unlink()
@@ -133,6 +142,23 @@ def import_backup(zip_bytes: bytes, username: str = "", note: str = "") -> dict:
             shutil.copyfile(str(tmp_db), str(config.DB_PATH))
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": "恢复数据库失败：%s（预导入备份：%s）" % (exc, pre["filename"])}
+
+        # 恢复附件目录（仅接受 attachments/ 下安全路径；备份包没有附件时保留现有附件）
+        att_entries = [n for n in names if n.startswith("attachments/") and not n.endswith("/")]
+        if att_entries:
+            try:
+                from . import ops
+                restored = 0
+                for n in att_entries:
+                    rel = n[len("attachments/"):]
+                    if not rel or ".." in Path(rel).parts or rel.startswith("/"):
+                        continue
+                    dest = ops.ATTACHMENT_DIR / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(zf.read(n))
+                    restored += 1
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "message": "恢复附件失败：%s（预导入备份：%s）" % (exc, pre["filename"])}
 
     db.reload_flag()
     try:

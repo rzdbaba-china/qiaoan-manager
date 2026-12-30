@@ -521,6 +521,7 @@ def list_anomalies(keyword: str = "", only_hits: bool = False, builders_only: bo
         total = conn.execute(f"SELECT COUNT(*) c {base}", args).fetchone()["c"]
         rows = conn.execute(
             f"SELECT a.*, h.company_id AS hit_company_id, h.is_new AS hit_is_new, h.acknowledged AS hit_ack, "
+            f"h.resolution AS resolution, h.handler AS handler, h.handled_at AS handled_at, h.follow_note AS follow_note, "
             f"c.name AS company_name, COALESCE(c.vip,0) AS hit_vip {base} ORDER BY a.corpname, a.personname LIMIT ? OFFSET ?",
             args + [page_size, (page - 1) * page_size],
         ).fetchall()
@@ -554,17 +555,36 @@ def stats() -> dict:
     }
 
 
-def ack_hits(ids: Optional[list[int]] = None, company_id: Optional[int] = None, all_hits: bool = False) -> int:
+def ack_hits(ids: Optional[list[int]] = None, company_id: Optional[int] = None, all_hits: bool = False,
+             resolution: str = "", handler: str = "", handled_at: str = "", follow_note: str = "") -> int:
+    sets = ["acknowledged=1", "is_new=0"]
+    args: list = []
+    if resolution:
+        sets.append("resolution=?")
+        args.append(resolution[:200])
+    if handler:
+        sets.append("handler=?")
+        args.append(handler[:100])
+    if handled_at:
+        sets.append("handled_at=?")
+        args.append(handled_at[:40])
+    elif resolution or handler:
+        sets.append("handled_at=?")
+        args.append(config.now_str())
+    if follow_note:
+        sets.append("follow_note=?")
+        args.append(follow_note[:2000])
+    set_sql = ", ".join(sets)
     with db.get_db() as conn:
         if all_hits:
-            cur = conn.execute("UPDATE anomaly_hits SET acknowledged=1, is_new=0")
+            cur = conn.execute(f"UPDATE anomaly_hits SET {set_sql}", args)
         elif company_id:
-            cur = conn.execute("UPDATE anomaly_hits SET acknowledged=1, is_new=0 WHERE company_id=?", (int(company_id),))
+            cur = conn.execute(f"UPDATE anomaly_hits SET {set_sql} WHERE company_id=?", args + [int(company_id)])
         elif ids:
             # ids 为异常记录 id（anomaly_records.id，字符串）
             marks = ",".join("?" for _ in ids)
-            cur = conn.execute(f"UPDATE anomaly_hits SET acknowledged=1, is_new=0 WHERE anomaly_id IN ({marks})",
-                               [str(x) for x in ids])
+            cur = conn.execute(f"UPDATE anomaly_hits SET {set_sql} WHERE anomaly_id IN ({marks})",
+                               args + [str(x) for x in ids])
         else:
             return 0
         return cur.rowcount

@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block title %}人员证书到期预警 · {{ app_name }}{% endblock %}
+{% block body %}
+<style>
+  #pa-stats .stat.active { border-color: var(--primary); background: #f0f7ff; box-shadow: 0 0 0 2px rgba(49, 110, 168, .18); }
+</style>
+<div class="page">
+  <div class="page-head">
+    <h1>人员证书到期预警中心</h1>
+    <div class="sub">汇总各公司注册人员、三类人员、特种工人、技术工人、职称人员证书有效期；VIP 客户组预警单独统计；点击上方预警分类可筛选下方列表</div>
+  </div>
+  <div class="stat-grid" id="pa-stats"></div>
+  <div class="card" style="padding:12px 14px">
+    <div class="toolbar">
+      <input type="search" id="pa-kw" placeholder="搜索：公司 / 信用代码 / 姓名 / 证书编号 / 负责人" style="width:300px">
+      <select id="pa-kind">
+        <option value="">全部人员类别</option>
+        <option value="registered">注册人员</option>
+        <option value="three_types">三类人员</option>
+        <option value="special_workers">特种工人</option>
+        <option value="technical_workers">技术工人</option>
+        <option value="titles">职称人员</option>
+      </select>
+      <label class="inline"><input type="checkbox" id="pa-vip"> 仅 VIP 客户组</label>
+      <button class="btn primary" id="pa-btn-search">查询</button>
+      <button class="btn" id="pa-btn-columns">显示列设置</button>
+      <span class="sep"></span>
+      <span id="pa-summary" class="small muted"></span>
+      {% if not readonly %}
+      <a class="btn" id="pa-export" href="/api/admin/person-alerts/export">导出 Excel</a>
+      {% endif %}
+    </div>
+  </div>
+  <div class="card" style="padding:12px 14px">
+    <div class="table-wrap">
+      <table class="data">
+        <thead><tr id="pa-th"></tr></thead>
+        <tbody id="pa-tb"><tr><td colspan="12" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var RO = {{ 'true' if readonly else 'false' }};
+  var COL_META = {{ column_meta|tojson }};
+  var COLS = COL_META.columns || [];
+  var S = { keyword: '', status: 'warning', vip: false, kind: '' };
+  var STATS = {};
+  (function () {
+    var u = new URLSearchParams(location.search);
+    if (u.get('vip') === '1') { S.vip = true; document.getElementById('pa-vip').checked = true; }
+    if (u.get('status')) S.status = u.get('status');
+    if (u.get('kind')) { S.kind = u.get('kind'); document.getElementById('pa-kind').value = S.kind; }
+    if (u.get('keyword')) { S.keyword = u.get('keyword'); document.getElementById('pa-kw').value = S.keyword; }
+  })();
+
+  function cellHtml(key, r) {
+    if (key === 'company_name') {
+      return '<b>' + QA.esc(r.company_name || '—') + '</b>' + (r.vip ? ' <span class="pill purple">VIP</span>' : '');
+    }
+    if (key === 'vip') return r.vip ? '<span class="pill purple">VIP</span>' : '<span class="muted">—</span>';
+    if (key === 'status_text') {
+      var cls = r.status_bucket === 'expired' ? 'red' : (r.status_bucket === 'normal' ? 'green' : (r.status_bucket === 'd30' ? 'red' : 'amber'));
+      return '<span class="pill ' + cls + '">' + QA.esc(r.status_text || '') + '</span>';
+    }
+    if (key === 'days_left') {
+      var v = r.days_left;
+      var c = v < 0 ? '#b91c1c' : (v <= 90 ? '#b45309' : '');
+      return '<span style="font-weight:700;' + (c ? 'color:' + c : '') + '">' + QA.esc(v) + '</span>';
+    }
+    if (key === 'personname') return '<b>' + QA.esc(r.personname || '') + '</b>';
+    if (key === 'cert_no') return '<span style="font-family:Consolas,monospace">' + QA.esc(r.cert_no || '—') + '</span>';
+    if (key === 'post' || key === 'cert_category') return QA.esc(r[key] || '—');
+    return QA.cell(key, r);
+  }
+  function renderHead() {
+    document.getElementById('pa-th').innerHTML = COLS.map(function (c) { return '<th>' + QA.esc(c.label) + '</th>'; }).join('');
+  }
+  function qs() {
+    var p = new URLSearchParams();
+    if (S.keyword) p.set('keyword', S.keyword);
+    if (S.status) p.set('status', S.status);
+    if (S.vip) p.set('vip', '1');
+    if (S.kind) p.set('kind', S.kind);
+    return p.toString();
+  }
+  async function load() {
+    var tb = document.getElementById('pa-tb');
+    tb.innerHTML = '<tr><td colspan="' + Math.max(1, COLS.length) + '" class="empty">加载中…</td></tr>';
+    var d;
+    try { d = await QA.api('/api/admin/person-alerts?' + qs()); }
+    catch (e) { tb.innerHTML = '<tr><td colspan="' + Math.max(1, COLS.length) + '" class="empty">加载失败：' + QA.esc(e.message) + '</td></tr>'; return; }
+    STATS = d.stats || {};
+    renderStats();
+    var items = d.items || [];
+    var html = '';
+    items.forEach(function (r) {
+      var cls = r.status_bucket === 'expired' ? 'row-danger' : (r.status_bucket === 'normal' ? '' : 'row-warn');
+      html += '<tr class="' + cls + '">';
+      COLS.forEach(function (c) { html += '<td>' + cellHtml(c.key, r) + '</td>'; });
+      html += '</tr>';
+    });
+    if (!items.length) html = '<tr><td colspan="' + Math.max(1, COLS.length) + '" class="empty">当前筛选条件下没有人员证书记录</td></tr>';
+    tb.innerHTML = html;
+    document.getElementById('pa-summary').textContent = '当前列出 ' + items.length + ' 条（带有效期的证书共 ' + (STATS.with_expiry || 0) + ' 条）';
+    var exp = document.getElementById('pa-export');
+    if (exp) exp.href = '/api/admin/person-alerts/export?' + qs();
+  }
+  function renderStats() {
+    var defs = [
+      ['warning', 'total', '即将到期/已过期', 'orange'],
+      ['expired', 'expired', '已过期', 'red'],
+      ['d30', 'd30', '30天内到期', 'red'],
+      ['d90', 'd90', '90天内到期', 'amber'],
+      ['d180', 'd180', '180天内到期', 'amber'],
+      ['vip_expired', 'vip_expired', 'VIP 已过期', 'purple'],
+      ['vip_d180', 'vip_d180', 'VIP 180天内到期', 'purple'],
+      ['all', 'with_expiry', '全部有有效期证书', 'blue']
+    ];
+    var html = defs.map(function (d) {
+      var active = S.status === d[0] ? ' active' : '';
+      return '<div class="stat ' + d[3] + active + '" data-filter="' + d[0] + '" title="点击筛选下方列表">' +
+        '<div class="num">' + (STATS[d[1]] || 0) + '</div><div class="lbl">' + d[2] + '</div></div>';
+    }).join('');
+    var box = document.getElementById('pa-stats');
+    box.innerHTML = html;
+    box.querySelectorAll('[data-filter]').forEach(function (el) {
+      el.onclick = function () {
+        var f = el.getAttribute('data-filter');
+        if (f === 'vip_expired' || f === 'vip_d180') {
+          S.vip = true; document.getElementById('pa-vip').checked = true;
+          S.status = f === 'vip_expired' ? 'expired' : 'within180';
+        } else {
+          S.status = (f === S.status ? 'all' : f);
+        }
+        load();
+      };
+    });
+  }
+  document.getElementById('pa-btn-search').onclick = function () {
+    S.keyword = document.getElementById('pa-kw').value.trim();
+    S.kind = document.getElementById('pa-kind').value;
+    S.vip = document.getElementById('pa-vip').checked;
+    load();
+  };
+  ['pa-kind', 'pa-vip'].forEach(function (id) {
+    document.getElementById(id).addEventListener('change', function () { document.getElementById('pa-btn-search').click(); });
+  });
+  document.getElementById('pa-kw').addEventListener('keydown', function (e) { if (e.key === 'Enter') document.getElementById('pa-btn-search').click(); });
+  document.getElementById('pa-btn-columns').onclick = function () {
+    QA.openColumnSettings({
+      module: 'person_alerts',
+      title: (RO ? '客户端' : '管理端') + ' · 人员证书预警显示列',
+      hint: '勾选人员证书预警列表要显示的列（顺序固定）；保存后只影响' + (RO ? '客户端' : '管理端') + '的人员证书预警列表。',
+      allColumns: COL_META.all_columns,
+      columns: COLS,
+      onSave: function (saved) { COL_META.columns = saved; COLS = saved; renderHead(); load(); }
+    });
+  };
+  renderHead();
+  load();
+})();
+</script>
+{% endblock %}

@@ -354,9 +354,10 @@ def system_xlsx_bytes() -> bytes:
     ws = wb.create_sheet("异常注册人员")
     a_headers = ["姓名", "注册类型及等级", "注册单位（平台）", "注册专业", "执业印章号", "标注原因",
                  "有效期至", "名单状态", "首次发现时间", "最近发现时间",
-                 "命中公司统一社会信用代码", "命中公司名称", "VIP", "命中状态"]
+                 "命中公司统一社会信用代码", "命中公司名称", "VIP", "命中状态",
+                 "处置结论", "处理人", "处理日期", "跟进备注"]
     ws.append(a_headers)
-    _style_sheet(ws, a_headers, [10, 18, 34, 22, 22, 30, 12, 10, 20, 20, 22, 30, 8, 10])
+    _style_sheet(ws, a_headers, [10, 18, 34, 22, 22, 30, 12, 10, 20, 20, 22, 30, 8, 10, 24, 12, 20, 36])
     try:
         from .anomaly import SPECIALTY_LABELS
     except Exception:
@@ -365,7 +366,8 @@ def system_xlsx_bytes() -> bytes:
         recs = [dict(r) for r in conn.execute(
             "SELECT * FROM anomaly_records ORDER BY corpname, personname").fetchall()]
         hit_rows = [dict(r) for r in conn.execute(
-            "SELECT h.anomaly_id, h.is_new, h.acknowledged, c.credit_code, c.name AS company_name, c.vip "
+            "SELECT h.anomaly_id, h.is_new, h.acknowledged, h.resolution, h.handler, h.handled_at, h.follow_note, "
+            "c.credit_code, c.name AS company_name, c.vip "
             "FROM anomaly_hits h LEFT JOIN companies c ON c.id=h.company_id ORDER BY h.id").fetchall()]
     hit_map: dict[str, list[dict]] = {}
     for h in hit_rows:
@@ -386,15 +388,75 @@ def system_xlsx_bytes() -> bytes:
                 rec.get("first_seen_at") or "", rec.get("last_seen_at") or "",
                 (h or {}).get("credit_code") or "", (h or {}).get("company_name") or "",
                 "是" if h and int(h.get("vip") or 0) else "", status,
+                (h or {}).get("resolution") or "", (h or {}).get("handler") or "",
+                (h or {}).get("handled_at") or "", (h or {}).get("follow_note") or "",
             ])
     _fill_body_style(ws, wrap=True)
+
+    # ---- 预警处置 ----
+    ws = wb.create_sheet("预警处置")
+    e_headers = ["公司名称", "统一社会信用代码", "处置状态", "处置负责人", "处置说明", "下次提醒日期", "更新时间", "更新人"]
+    ws.append(e_headers)
+    _style_sheet(ws, e_headers, [30, 20, 12, 12, 40, 14, 20, 12])
+    with db.get_db() as conn:
+        erows = [dict(r) for r in conn.execute(
+            "SELECT c.name, c.credit_code, a.* FROM alert_actions a JOIN companies c ON c.id=a.company_id ORDER BY a.updated_at DESC").fetchall()]
+    for a in erows:
+        ws.append([a.get("name") or "", a.get("credit_code") or "", a.get("status") or "", a.get("owner") or "",
+                   a.get("note") or "", a.get("next_remind_at") or "", a.get("updated_at") or "", a.get("updated_by") or ""])
+    _fill_body_style(ws, wrap=True)
+
+    # ---- 附件清单 ----
+    ws = wb.create_sheet("附件清单")
+    at_headers = ["公司名称", "统一社会信用代码", "类型", "文件名", "大小(KB)", "说明", "上传人", "上传时间"]
+    ws.append(at_headers)
+    _style_sheet(ws, at_headers, [30, 20, 12, 32, 10, 30, 12, 20])
+    with db.get_db() as conn:
+        atrows = [dict(r) for r in conn.execute(
+            "SELECT c.name, c.credit_code, t.* FROM attachments t JOIN companies c ON c.id=t.company_id ORDER BY t.id DESC").fetchall()]
+    for a in atrows:
+        ws.append([a.get("name") or "", a.get("credit_code") or "", a.get("category") or "", a.get("filename") or "",
+                   round((a.get("size") or 0) / 1024.0, 1), a.get("note") or "", a.get("uploaded_by") or "", a.get("uploaded_at") or ""])
+    _fill_body_style(ws, wrap=False)
+
+    # ---- 公司数据变更记录 ----
+    ws = wb.create_sheet("公司变更记录")
+    c_headers = ["时间", "公司名称", "统一社会信用代码", "来源", "字段", "原值", "新值", "操作人"]
+    ws.append(c_headers)
+    _style_sheet(ws, c_headers, [20, 30, 20, 12, 14, 30, 30, 12])
+    with db.get_db() as conn:
+        crows = [dict(r) for r in conn.execute(
+            "SELECT cc.*, c.name company_name, c.credit_code FROM company_changes cc "
+            "LEFT JOIN companies c ON c.id=cc.company_id ORDER BY cc.id DESC LIMIT 5000").fetchall()]
+    for ch in crows:
+        ws.append([ch.get("changed_at") or "", ch.get("company_name") or "", ch.get("credit_code") or "",
+                   ch.get("source") or "", ch.get("field") or "", ch.get("old_value") or "",
+                   ch.get("new_value") or "", ch.get("changed_by") or ""])
+    _fill_body_style(ws, wrap=True)
+
+    # ---- 人员证书到期预警 ----
+    try:
+        from . import ops
+        pa = ops.person_alerts(status="all")
+        ws = wb.create_sheet("人员证书到期预警")
+        p_headers = ["公司名称", "统一社会信用代码", "VIP", "负责人", "姓名", "人员类别", "证书类别/工种",
+                     "岗位/专业", "证书编号", "发证单位", "发证日期", "有效期至", "剩余天数", "状态"]
+        ws.append(p_headers)
+        _style_sheet(ws, p_headers, [28, 20, 8, 10, 10, 12, 18, 14, 24, 22, 12, 12, 10, 14])
+        for p in pa.get("items") or []:
+            ws.append([p.get(k) or "" for k in (
+                "company_name", "credit_code", "vip", "owner", "personname", "kind_label", "cert_category",
+                "post", "cert_no", "issuer", "issue_date", "valid_until", "days_left", "status_text")])
+        _fill_body_style(ws, wrap=True)
+    except Exception:
+        pass
 
     # ---- 任务记录 ----
     ws = wb.create_sheet("任务记录")
     j_headers = ["#", "类型", "标题", "状态", "总数", "已完成", "成功", "失败", "说明", "发起人", "创建时间", "开始时间", "结束时间"]
     ws.append(j_headers)
     _style_sheet(ws, j_headers, [8, 12, 34, 10, 8, 8, 8, 8, 40, 12, 20, 20, 20])
-    kind_labels = {"refresh": "批量查询", "detail": "详尽信息", "phone": "电话查询", "anomaly": "异常名单", "check_login": "登录态检查"}
+    kind_labels = {"refresh": "批量查询", "detail": "详尽信息", "phone": "电话查询", "anomaly": "异常名单", "check_login": "登录态检查", "export": "整系统导出"}
     with db.get_db() as conn:
         jrows = [dict(r) for r in conn.execute(
             "SELECT id, kind, title, status, total, done, ok_count, fail_count, message, created_by, "
@@ -439,13 +501,18 @@ def anomaly_xlsx_bytes(items: list[dict]) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "异常注册人员"
-    headers = ["序号", "姓名", "注册类型及等级", "注册单位", "注册专业", "执业印章号", "标注原因", "有效期至", "是否命中我司已售"]
+    headers = ["序号", "姓名", "注册类型及等级", "注册单位", "注册专业", "执业印章号", "标注原因", "有效期至",
+               "是否命中我司已售", "我司公司", "处理状态", "处置结论", "处理人", "处理日期", "跟进备注"]
     ws.append(headers)
-    _style_sheet(ws, headers, [6, 10, 18, 34, 22, 22, 30, 12, 16])
+    _style_sheet(ws, headers, [6, 10, 18, 34, 22, 22, 30, 12, 16, 28, 10, 24, 12, 20, 36])
     for i, it in enumerate(items, start=1):
         ws.append([i, it.get("personname") or "", it.get("specialty_label") or "", it.get("corpname") or "",
                    it.get("zczy") or "", it.get("stampnum") or "", it.get("label_reasons") or "",
-                   it.get("effectdate") or "", "是" if it.get("is_hit") else ""])
+                   it.get("effectdate") or "", "是" if it.get("is_hit") else "",
+                   it.get("company_name") or "",
+                   "已处理" if it.get("hit_ack") else ("未处理" if it.get("is_hit") else ""),
+                   it.get("resolution") or "", it.get("handler") or "", it.get("handled_at") or "",
+                   it.get("follow_note") or ""])
     for ri in range(2, ws.max_row + 1):
         for ci in range(1, len(headers) + 1):
             ws.cell(row=ri, column=ci).font = BODY_FONT

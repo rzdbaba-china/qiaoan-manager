@@ -315,12 +315,15 @@ def fetch_detail(cid: int, log_fn=None, should_cancel=None) -> dict:
 
     saf = basic.get("safety_license") or {}
     with db.get_db() as conn:
-        sets, vals = [], []
+        old_row = conn.execute("SELECT * FROM companies WHERE id=?", (cid,)).fetchone()
+        old = dict(old_row) if old_row else {}
+        sets, vals, updates = [], [], {}
         def put(col: str, v: Any, force: bool = False):
             if v in (None, "") and not force:
                 return
             sets.append(f"{col}=?")
             vals.append(v)
+            updates[col] = v
         put("name", basic.get("name") or "")
         put("legal_rep", basic.get("legal_rep") or "")
         put("reg_type", basic.get("reg_type") or "")
@@ -350,6 +353,11 @@ def fetch_detail(cid: int, log_fn=None, should_cancel=None) -> dict:
         put("updated_at", now)
         vals.append(cid)
         conn.execute(f"UPDATE companies SET {', '.join(sets)} WHERE id=?", vals)
+        try:
+            from . import ops
+            ops.record_changes(conn, cid, old, updates, source="详尽信息")
+        except Exception:
+            pass
         conn.execute(
             "INSERT INTO company_details(company_id, fetched_at, data_json) VALUES(?,?,?) "
             "ON CONFLICT(company_id) DO UPDATE SET fetched_at=excluded.fetched_at, data_json=excluded.data_json",

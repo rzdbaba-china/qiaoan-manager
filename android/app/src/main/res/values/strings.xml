@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">侨安业务管理</string>
+    <string name="server_title">服务器地址</string>
+    <string name="server_hint">例如 http://192.168.50.138:8692</string>
+    <string name="server_tip">请输入侨安业务管理系统地址（需与手机在同一局域网，或可访问的映射地址）</string>
+    <string name="ok">确定</string>
+    <string name="cancel">取消</string>
+    <string name="menu_server">修改服务器地址</string>
+    <string name="menu_refresh">刷新页面</string>
+</resources>

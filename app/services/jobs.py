@@ -242,6 +242,8 @@ def _run_job(job_id: int) -> None:
             _run_anomaly(job_id, job["params"])
         elif kind == "check_login":
             _run_check_login(job_id, job["params"])
+        elif kind == "export":
+            _run_export(job_id, job["params"])
         else:
             _set_job(job_id, status="failed", message="未知任务类型", finished_at=config.now_str())
     except JobCancelled:
@@ -648,6 +650,27 @@ def _run_anomaly(job_id: int, params: dict) -> None:
              result_json=json.dumps(res, ensure_ascii=False), finished_at=config.now_str())
     if res.get("complete"):
         db.notify("anomaly", "异常名单同步完成", res.get("message") or "", "success" if not res.get("hits_new") else "warning")
+
+
+def _run_export(job_id: int, params: dict) -> None:
+    """异步生成整系统导出 Excel，写入 data/exports/ 并返回文件名；纳入定期缓存清理。"""
+    from . import export
+    _set_job(job_id, message="正在生成整系统导出 Excel…", current="system export")
+    job_log(job_id, "开始生成整系统导出 Excel（多工作表，数据量大时可能需要数十秒）")
+    if _flags(job_id)[1]:
+        raise JobCancelled()
+    content = export.system_xlsx_bytes()
+    if _flags(job_id)[1]:
+        raise JobCancelled()
+    config.EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = "qiaoan-system-export-%s.xlsx" % stamp
+    path = config.EXPORT_DIR / fname
+    path.write_bytes(content)
+    result = {"filename": fname, "size": len(content), "download_url": "/api/admin/exports/" + fname}
+    _set_job(job_id, status="done", message="整系统导出完成：%s（%.1f KB）" % (fname, len(content) / 1024.0),
+             result_json=json.dumps(result, ensure_ascii=False), finished_at=config.now_str(), current="")
+    job_log(job_id, "导出文件已生成：%s（%.1f KB）" % (fname, len(content) / 1024.0))
 
 
 def _run_check_login(job_id: int, params: dict) -> None:

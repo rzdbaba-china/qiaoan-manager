@@ -38,6 +38,8 @@ FIELD_DEFS: list[tuple[str, str, str]] = [
     ("fetch_status", "查询状态", "查询信息"),
     ("last_error", "最近错误", "查询信息"),
     ("note", "备注", "其他"),
+    ("group_name", "客户分组", "客户信息"),
+    ("owner", "负责人", "客户信息"),
     ("sold_at", "已售日期", "其他"),
     ("created_at", "录入时间", "其他"),
     ("vip", "VIP客户组", "其他"),

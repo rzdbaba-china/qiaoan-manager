@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.qiaoan.manager'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.qiaoan.manager"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "2.2.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // 纯 Android 系统 WebView 封装，不依赖 AndroidX / 第三方库
+}

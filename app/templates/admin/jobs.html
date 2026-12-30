@@ -129,6 +129,7 @@
           if (j.status === 'running' || j.status === 'queued') ops += '<button class="btn small" data-act="pause" data-id="' + j.id + '">暂停</button> ';
           if (j.status === 'paused') ops += '<button class="btn small" data-act="resume" data-id="' + j.id + '">继续</button> ';
           if (['running', 'queued', 'paused'].indexOf(j.status) >= 0) ops += '<button class="btn small danger" data-act="cancel" data-id="' + j.id + '">取消</button>';
+          if (Number(j.fail_count || 0) > 0) ops += ' <button class="btn small" data-act="failures" data-id="' + j.id + '" title="查看失败原因分布并一键重试失败项">失败 ' + j.fail_count + '</button>';
         }
         html += '<tr>';
         COLS.forEach(function (c) {
@@ -148,6 +149,7 @@
     if (!b) return;
     var id = Number(b.getAttribute('data-id')), act = b.getAttribute('data-act');
     if (act === 'view') { openJob(id); return; }
+    if (act === 'failures') { openFailures(id); return; }
     try {
       var r = await QA.api('/api/admin/jobs/' + id + '/' + act, { method: 'POST', body: {} });
       QA.toast(r.message || '已发送指令', 'success'); loadList();
@@ -240,7 +242,7 @@
     if (items.length) {
       itemsHtml = '<div class="subhead">明细（' + items.length + ' 项，最多显示 1000 项）</div><div class="table-wrap" style="max-height:240px"><table class="data"><thead><tr><th>对象</th><th>状态</th><th>结果说明</th><th>更新时间</th></tr></thead><tbody>';
       items.forEach(function (it) {
-        var st = { done: ['完成', 'green'], error: ['失败', 'red'], skipped: ['跳过', 'gray'], running: ['处理中', 'blue'], pending: ['待处理', 'gray'] }[it.status] || [it.status, 'gray'];
+        var st = { ok: ['完成', 'green'], done: ['完成', 'green'], fail: ['失败', 'red'], error: ['失败', 'red'], skipped: ['跳过', 'gray'], running: ['处理中', 'blue'], pending: ['待处理', 'gray'] }[it.status] || [it.status, 'gray'];
         itemsHtml += '<tr><td>' + QA.esc(it.label || it.ref) + '</td><td><span class="pill ' + st[1] + '">' + QA.esc(st[0]) + '</span></td><td class="wrap">' + QA.esc(it.message || '') + '</td><td class="small">' + QA.esc((it.updated_at || '').slice(11, 19)) + '</td></tr>';
       });
       itemsHtml += '</tbody></table></div>';
@@ -266,6 +268,42 @@
       logEl.scrollTop = atBottom ? logEl.scrollHeight : oldLogTop;
       m._logCache = logText;
     }
+  }
+
+  async function openFailures(id) {
+    var d;
+    try { d = await QA.api('/api/admin/jobs/' + id + '/failures'); }
+    catch (e) { QA.toast(e.message, 'error'); return; }
+    var h = '<div class="small muted mb8">任务 #' + id + '：' + QA.esc(d.title || '') + '　｜　失败 <b>' + d.failed + '</b> / 共 ' + (d.total || 0) + ' 项</div>';
+    h += '<div class="subhead">失败原因分布</div>';
+    if ((d.reasons || []).length) {
+      h += '<div class="table-wrap mb8"><table class="data"><thead><tr><th>失败原因</th><th>数量</th></tr></thead><tbody>';
+      d.reasons.forEach(function (r) { h += '<tr><td class="wrap">' + QA.esc(r.reason) + '</td><td><b>' + r.count + '</b></td></tr>'; });
+      h += '</tbody></table></div>';
+    } else h += '<div class="small muted mb8">暂无失败原因记录</div>';
+    var items = d.items || [];
+    if (items.length) {
+      h += '<div class="subhead">失败明细（最多显示 200 项）</div><div class="table-wrap" style="max-height:280px"><table class="data"><thead><tr><th>对象</th><th>失败原因</th><th>更新时间</th></tr></thead><tbody>';
+      items.slice(0, 200).forEach(function (it) {
+        h += '<tr><td>' + QA.esc(it.label || it.ref) + '</td><td class="wrap">' + QA.esc(it.message || '') + '</td><td class="small">' + QA.esc((it.updated_at || '').slice(11, 19)) + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+    }
+    var footer = '<button class="btn" data-act="cancel">关闭</button>';
+    if (d.retryable) footer += '<button class="btn primary" data-act="retry">一键重试失败项（' + d.failed + '）</button>';
+    var m = QA.modal({ title: '失败原因与重试 · 任务 #' + id, size: 'wide', body: h, footer: footer });
+    m.foot.querySelector('[data-act=cancel]').onclick = m.close;
+    var rb = m.foot.querySelector('[data-act=retry]');
+    if (rb) rb.onclick = async function () {
+      rb.disabled = true; rb.textContent = '正在创建重试任务…';
+      try {
+        var r = await QA.api('/api/admin/jobs/' + id + '/retry-failed', { method: 'POST', body: {} });
+        QA.toast(r.message || '已创建重试任务', 'success', 5000);
+        m.close(); loadList(); if (r.job_id) openJob(r.job_id);
+      } catch (e) {
+        QA.toast(e.message, 'error'); rb.disabled = false; rb.textContent = '一键重试失败项（' + d.failed + '）';
+      }
+    };
   }
 
   function openJob(id) {
