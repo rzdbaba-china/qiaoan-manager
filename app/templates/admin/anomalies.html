@@ -1,19 +1,24 @@
 {% extends "base.html" %}
 {% block title %}异常人员名单 · {{ app_name }}{% endblock %}
 {% block body %}
+<style>
+  #an-stats .stat.active { border-color: var(--primary); background: #f0f7ff; box-shadow: 0 0 0 2px rgba(49, 110, 168, .18); }
+  #an-stats .stat.no-click { cursor: default; }
+  #an-stats .stat.no-click:hover { border-color: var(--line); transform: none; }
+</style>
 <div class="page">
   <div class="page-head">
     <h1>异常注册人员名单比对</h1>
-    <div class="sub">平台公示的异常注册人员名单，自动与我司已售公司比对并提示命中</div>
+    <div class="sub">平台公示的异常注册人员名单，自动与我司已售公司比对并提示命中　｜　点击上方统计卡片筛选下方列表</div>
   </div>
 
-  <div class="stat-grid">
-    <div class="stat purple"><div class="num" id="st-total">{{ anomaly_stats.total }}</div><div class="lbl">异常记录（有效）</div></div>
-    <div class="stat"><div class="num" id="st-builders">{{ anomaly_stats.builders }}</div><div class="lbl">其中建造师（一/二级）</div></div>
-    <div class="stat red"><div class="num" id="st-hits">{{ anomaly_stats.hits }}</div><div class="lbl">命中我司已售公司</div></div>
-    <div class="stat red"><div class="num" id="st-new">{{ anomaly_stats.new_hits }}</div><div class="lbl">新命中（未查看）</div></div>
-    <div class="stat orange"><div class="num" id="st-companies">{{ anomaly_stats.hit_companies }}</div><div class="lbl">涉及我司公司数</div></div>
-    <div class="stat"><div class="num" style="font-size:15px;padding-top:6px" id="st-last">{{ anomaly_stats.last_complete_at or '从未全量完成' }}</div><div class="lbl">上次全量同步完成时间</div></div>
+  <div class="stat-grid" id="an-stats">
+    <div class="stat purple" data-card="total" title="点击查看全部有效异常记录"><div class="num" id="st-total">{{ anomaly_stats.total }}</div><div class="lbl">异常记录（有效）</div></div>
+    <div class="stat" data-card="builders" title="点击只看注册建造师（一/二级）"><div class="num" id="st-builders">{{ anomaly_stats.builders }}</div><div class="lbl">其中建造师（一/二级）</div></div>
+    <div class="stat red" data-card="hits" title="点击只看命中我司已售公司的记录"><div class="num" id="st-hits">{{ anomaly_stats.hits }}</div><div class="lbl">命中我司已售公司</div></div>
+    <div class="stat red" data-card="new" title="点击只看尚未查看的新命中"><div class="num" id="st-new">{{ anomaly_stats.new_hits }}</div><div class="lbl">新命中（未查看）</div></div>
+    <div class="stat orange" data-card="companies" title="点击查看命中公司涉及的全部异常记录"><div class="num" id="st-companies">{{ anomaly_stats.hit_companies }}</div><div class="lbl">涉及我司公司数</div></div>
+    <div class="stat no-click"><div class="num" style="font-size:15px;padding-top:6px" id="st-last">{{ anomaly_stats.last_complete_at or '从未全量完成' }}</div><div class="lbl">上次全量同步完成时间</div></div>
   </div>
 
   {% if not readonly %}
@@ -89,7 +94,7 @@
   var RO = {{ 'true' if readonly else 'false' }};
   var COL_META = {{ column_meta|tojson }};
   var COLS = COL_META.columns || [];
-  var S = { page: 1, page_size: 50, keyword: '', only_hits: false, builders_only: true, ack: '', vip: false, company_id: '' };
+  var S = { page: 1, page_size: 50, keyword: '', only_hits: false, builders_only: true, ack: '', vip: false, company_id: '', card: 'builders' };
   var jobStop = null, curJob = null;
 
   function colCount() { return COLS.length + (RO ? 0 : 1); }
@@ -136,7 +141,39 @@
     if (u.get('vip') === '1') S.vip = true;
     if (u.get('company_id')) S.company_id = u.get('company_id');
     if (u.get('keyword')) { S.keyword = u.get('keyword'); var kw = document.getElementById('f-kw'); if (kw) kw.value = S.keyword; }
+    if (S.only_hits) S.card = 'hits';
+    if (S.vip || S.company_id || S.keyword) S.card = '';
   })();
+
+  function renderCardActive() {
+    document.querySelectorAll('#an-stats [data-card]').forEach(function (el) {
+      el.classList.toggle('active', el.getAttribute('data-card') === S.card);
+    });
+  }
+
+  function applyCard(f) {
+    S.keyword = '';
+    S.only_hits = false;
+    S.builders_only = false;
+    S.ack = '';
+    S.vip = false;
+    S.company_id = '';
+    if (f === 'builders') S.builders_only = true;
+    else if (f === 'hits') S.only_hits = true;
+    else if (f === 'new') { S.only_hits = true; S.ack = 'new'; }
+    else if (f === 'companies') S.only_hits = true;
+    S.card = f;
+    S.page = 1;
+    var kw = document.getElementById('f-kw'); if (kw) kw.value = '';
+    var oh = document.getElementById('f-only-hits'); if (oh) oh.checked = S.only_hits;
+    var bo = document.getElementById('f-builders'); if (bo) bo.checked = S.builders_only;
+    var ack = document.getElementById('f-ack'); if (ack) ack.value = S.ack;
+    renderCardActive();
+    load();
+  }
+  document.querySelectorAll('#an-stats [data-card]').forEach(function (el) {
+    el.addEventListener('click', function () { applyCard(el.getAttribute('data-card')); });
+  });
 
   function fmtTs(v) {
     var n = Number(v);
@@ -216,7 +253,10 @@
     S.builders_only = document.getElementById('f-builders').checked;
     S.ack = document.getElementById('f-ack').value;
     S.page_size = Number(document.getElementById('f-size').value) || 50;
-    S.page = 1; load();
+    S.page = 1;
+    S.card = '';
+    renderCardActive();
+    load();
   };
   ['f-only-hits', 'f-builders', 'f-ack', 'f-size'].forEach(function (id) {
     document.getElementById(id).addEventListener('change', function () { document.getElementById('btn-search').click(); });
@@ -361,6 +401,7 @@
   }
 
   renderHead();
+  renderCardActive();
   load();
   if (!RO) { fillCompanies(); checkActive(); }
 })();

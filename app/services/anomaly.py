@@ -494,7 +494,7 @@ def list_anomalies(keyword: str = "", only_hits: bool = False, builders_only: bo
                    ack: str = "", vip_only: bool = False) -> dict:
     page = max(1, int(page or 1))
     page_size = max(1, min(500, int(page_size or 50)))
-    where, args = [], []
+    where, args = ["a.active=1"], []
     if builders_only:
         where.append("a.specialtytypnum IN ('81','82')")
     if keyword:

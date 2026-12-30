@@ -383,6 +383,33 @@ def fetch_detail(cid: int, log_fn=None, should_cancel=None) -> dict:
     return {"ok": True, "message": msg, "summary": summary, "counts": counts}
 
 
+def _three_type_sort_key(p: dict) -> tuple:
+    """三类人员排序：法定代表人（A 证）第一，其次 A、B、C，其余类别最后；同类保持平台顺序。"""
+    cat = str(p.get("cert_category") or "").strip().upper()
+    extra = p.get("extra") or {}
+    is_legal = (str(extra.get("法定代表人") or "").strip() == "是"
+                or "法定代表人" in str(p.get("post") or ""))
+    if is_legal:
+        group = 0
+    elif cat.startswith("A"):
+        group = 1
+    elif cat.startswith("B"):
+        group = 2
+    elif cat.startswith("C"):
+        group = 3
+    else:
+        group = 4
+    try:
+        seq = int(p.get("seq") or 0)
+    except Exception:
+        seq = 0
+    try:
+        pid = int(p.get("id") or 0)
+    except Exception:
+        pid = 0
+    return (group, seq, pid)
+
+
 def get_detail(cid: int) -> Optional[dict]:
     """读取已落库的详尽信息：{company, fetched_at, data, persons:{kind:[...]}}。"""
     with db.get_db() as conn:
@@ -411,6 +438,7 @@ def get_detail(cid: int) -> Optional[dict]:
         rest = {k: v for k, v in extra.items() if k not in exclude_keys and v not in (None, "")}
         d["extra_text"] = "；".join(f"{k}:{v}" for k, v in rest.items())
         persons.setdefault(d["kind"], []).append(d)
+    persons["three_types"].sort(key=_three_type_sort_key)
     data = None
     if det:
         try:

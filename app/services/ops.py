@@ -167,6 +167,7 @@ def person_alerts(keyword: str = "", status: str = "", vip_only: bool = False, k
         d["status_bucket"] = bucket
         d["status_text"] = text
         d["kind_label"] = KIND_LABELS.get(d.get("kind") or "", d.get("kind") or "")
+        d["personname"] = d.get("name") or ""
         d["vip"] = 1 if is_vip else 0
         items.append(d)
     stats["total"] = len(items)

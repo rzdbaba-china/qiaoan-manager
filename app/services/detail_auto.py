@@ -108,8 +108,12 @@ def _daily_count(today_s: str) -> int:
     return int(v.get("count", 0)) if v.get("date") == today_s else 0
 
 
-def maybe_queue_after_refresh(cid: int, status: str) -> bool:
-    """刷新成功（ok/partial）后调用：若详情为空或超过 stale_days，加入后台自动补全队列。"""
+def maybe_queue_after_refresh(cid: int, status: str, force: bool = False) -> bool:
+    """刷新成功（ok/partial）后调用：若详情为空或超过 stale_days，加入后台自动补全队列。
+
+    force=True 时跳过 stale_days 与每日上限（用于手动查询选中 / VIP 每日更新后的
+    人员证书同步），确保刷新后旧的人员证书记录会被重新获取并替换。
+    """
     if status not in ("ok", "partial"):
         return False
     st = (db.get_settings().get("detail_auto") or {})
@@ -135,6 +139,8 @@ def maybe_queue_after_refresh(cid: int, status: str) -> bool:
     reason = ""
     if not det or not fetched:
         reason = "详情为空"
+    elif force:
+        reason = "刷新后同步人员证书"
     elif stale_days > 0:
         fa = _parse_dt(fetched[:10])
         if fa and (datetime.now() - fa).days >= stale_days:
@@ -142,7 +148,7 @@ def maybe_queue_after_refresh(cid: int, status: str) -> bool:
     if not reason:
         return False
     today_s = date.today().isoformat()
-    if daily_limit > 0 and _daily_count(today_s) >= daily_limit:
+    if not force and daily_limit > 0 and _daily_count(today_s) >= daily_limit:
         return False
     with db.get_db() as conn:
         cur = conn.execute("INSERT OR IGNORE INTO detail_queue(company_id, added_at, reason) VALUES(?,?,?)",

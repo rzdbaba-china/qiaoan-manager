@@ -497,6 +497,45 @@ def system_xlsx_bytes() -> bytes:
     return buf.getvalue()
 
 
+def company_account_template_xlsx(companies_rows: Optional[list[dict]] = None) -> bytes:
+    """公司账号（政务网 / 三类人员延期）批量导入模板：预填现有公司信用代码与名称。"""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "公司账号导入"
+    headers = ["统一社会信用代码", "公司名称（可选）", "政务网账号", "政务网密码",
+               "三类人员延期账号", "三类人员延期密码"]
+    ws.append(headers)
+    _style_sheet(ws, headers, [24, 34, 22, 22, 24, 24])
+    input_fill = PatternFill("solid", fgColor="FFF8DB")
+    for comp in (companies_rows or []):
+        ws.append([comp.get("credit_code") or "", comp.get("name") or "", "", "", "", ""])
+        ri = ws.max_row
+        for ci in range(1, 7):
+            ws.cell(row=ri, column=ci).font = BODY_FONT
+            ws.cell(row=ri, column=ci).alignment = Alignment(vertical="center")
+        for ci in (3, 4, 5, 6):
+            ws.cell(row=ri, column=ci).fill = input_fill
+    ws.freeze_panes = "A2"
+    ws2 = wb.create_sheet("填写说明")
+    ws2.append(["填写说明"])
+    _style_sheet(ws2, ["填写说明"], [100])
+    notes = [
+        "1. 请在「公司账号导入」工作表填写黄色底纹的账号/密码列；统一社会信用代码和公司名称至少填写一项。",
+        "2. 匹配规则：优先按统一社会信用代码匹配公司库；未填信用代码或信用代码未匹配时，按公司名称匹配（支持公司全称或常用简称，自动补全对应公司全称）。",
+        "3. 只有唯一匹配到一家公司时才会导入；公司名称匹配不到、或简称匹配到多家公司时，该行直接不导入并列入失败明细（匹配多家请填写统一社会信用代码）。",
+        "4. 空白单元格不会覆盖系统中已有内容；只有填写了内容的列才会更新；公司名称仅用于匹配，不会修改公司库中的名称。",
+        "5. 未在系统中录入的统一社会信用代码不会自动新增公司；如需清空已有账号或密码，请在公司列表「编辑」弹窗中手动清空后保存。",
+        "6. 支持 .xlsx / .csv 文件，单次最多 5000 行，文件不超过 10MB。",
+    ]
+    for t in notes:
+        ws2.append([t])
+    for ri in range(2, ws2.max_row + 1):
+        ws2.cell(row=ri, column=1).font = BODY_FONT
+        ws2.cell(row=ri, column=1).alignment = Alignment(wrap_text=True, vertical="center")
+    wb.save(_bio := io.BytesIO())
+    return _bio.getvalue()
+
+
 def anomaly_xlsx_bytes(items: list[dict]) -> bytes:
     wb = Workbook()
     ws = wb.active

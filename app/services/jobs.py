@@ -404,12 +404,28 @@ def _run_refresh(job_id: int, params: dict) -> None:
         status = rec.get("status") or "error"
         applied = companies.apply_fetch_result(cid, rec)
         # 2.0：暂存详情页/资质/会话预取数据，并按需加入后台自动补全队列（只处理详情为空或过期的公司）
+        # 手动选中 / VIP 每日更新时强制同步人员证书：小批量直接内联刷新详尽信息，
+        # 大批量交给后台队列，确保证书更新后旧人员记录会被替换清理。
+        sync_detail = bool(params.get("sync_detail")) or params.get("scope") in ("selected", "vip")
+        detail_msg = ""
         if prefetch and status in ("ok", "partial"):
             try:
                 detail_auto.save_prefetch(cid, prefetch)
-                detail_auto.maybe_queue_after_refresh(cid, status)
+                if sync_detail and total <= 10 and not has_running("detail"):
+                    from . import detail
+                    dres = detail.fetch_detail(cid, log_fn=lambda m: job_log(job_id, m), should_cancel=_cancel_check(job_id))
+                    if dres.get("ok"):
+                        detail_msg = "，人员证书已同步"
+                    else:
+                        detail_auto.maybe_queue_after_refresh(cid, status, force=True)
+                        detail_msg = "，人员证书同步失败（已加入后台重试）"
+                else:
+                    detail_auto.maybe_queue_after_refresh(cid, status, force=sync_detail)
             except Exception:
-                pass
+                try:
+                    detail_auto.maybe_queue_after_refresh(cid, status, force=True)
+                except Exception:
+                    pass
 
         if status == "error":
             fail_n += 1
@@ -422,6 +438,7 @@ def _run_refresh(job_id: int, params: dict) -> None:
                        "notfound": "四库平台未查到任何信息，已纳入异常公司"}.get(status, status)
             if status == "notfound":
                 msg += "（人工核实后可在「异常公司」中恢复或删除）"
+            msg += detail_msg
         done += 1
         processed_this_run += 1
         _daily_bump(today)

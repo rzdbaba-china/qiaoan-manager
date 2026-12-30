@@ -39,6 +39,21 @@ def check_python() -> None:
     print("[OK] Python 编译检查")
 
 
+def check_app_import() -> None:
+    """确认 FastAPI 入口和所有路由模块可以正常导入（路由拆分后防止漏 import）。"""
+    tmp = tempfile.mkdtemp(prefix="qa_import_")
+    env = dict(os.environ)
+    env["QA_DATA_DIR"] = tmp
+    try:
+        r = subprocess.run([sys.executable, "-c", "import app.main"],
+                           cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            _fail("应用入口导入失败：\n%s" % (r.stderr or r.stdout)[-1500:])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("[OK] 应用入口与路由模块导入")
+
+
 def check_templates() -> None:
     try:
         from jinja2 import Environment, FileSystemLoader
@@ -100,6 +115,7 @@ def run_tests() -> None:
 
 def main() -> None:
     check_python()
+    check_app_import()
     check_templates()
     check_js()
     run_tests()

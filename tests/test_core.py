@@ -141,8 +141,23 @@ class CoreTests(unittest.TestCase):
         pa = ops.person_alerts(vip_only=True, status="warning")
         mine = [x for x in pa["items"] if x["company_id"] == cid]
         self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["personname"], "测试人甲")
         self.assertEqual(mine[0]["status_text"], "已过期")
         self.assertLess(mine[0]["days_left"], 0)
+
+        # 刷新后同步人员证书：详情即使刚获取过，force 也要重新入队；非 force 仍尊重过期天数
+        from app.services import detail_auto
+        with db.get_db() as conn:
+            conn.execute("INSERT OR REPLACE INTO company_details(company_id, fetched_at, data_json) VALUES(?,?,?)",
+                         (cid, config.now_str(), "{}"))
+            conn.execute("UPDATE companies SET detail_fetched_at=? WHERE id=?", (config.now_str(), cid))
+            conn.execute("DELETE FROM detail_queue WHERE company_id=?", (cid,))
+        self.assertFalse(detail_auto.maybe_queue_after_refresh(cid, "ok"))
+        self.assertTrue(detail_auto.maybe_queue_after_refresh(cid, "ok", force=True))
+        with db.get_db() as conn:
+            qrow = conn.execute("SELECT reason FROM detail_queue WHERE company_id=?", (cid,)).fetchone()
+            self.assertEqual(qrow["reason"], "刷新后同步人员证书")
+            conn.execute("DELETE FROM detail_queue WHERE company_id=?", (cid,))
 
         act = ops.save_action(cid, status="contacted", owner="测试负责人", note="已联系", username="tester")
         self.assertEqual(act["status"], "contacted")
@@ -178,6 +193,116 @@ class CoreTests(unittest.TestCase):
         for h in ("处置结论", "处理人", "处理日期", "跟进备注"):
             self.assertIn(h, headers)
         wb.close()
+
+        # 三类人员排序：法人 A 第一，其次 A、B、C
+        from app.services import detail
+        code_sort = "91000000000000002U"
+        companies.add_companies([code_sort], username="tester")
+        cid_sort = companies.get_company_by_code(code_sort)["id"]
+        sort_rows = [
+            (1, "C人员", "C3", "{}"),
+            (2, "B人员", "B", "{}"),
+            (3, "A人员", "A", "{}"),
+            (4, "法人甲", "A", '{"法定代表人": "是"}'),
+        ]
+        with db.get_db() as conn:
+            for seq, nm, cat, extra in sort_rows:
+                conn.execute(
+                    "INSERT INTO company_persons(company_id, kind, seq, name, cert_category, extra_json) VALUES(?,?,?,?,?,?)",
+                    (cid_sort, "three_types", seq, nm, cat, extra))
+        det = detail.get_detail(cid_sort)
+        names = [p["name"] for p in det["persons"]["three_types"]]
+        self.assertEqual(names, ["法人甲", "A人员", "B人员", "C人员"])
+
+        # 异常名单顶部统计卡片筛选口径与统计一致
+        ast = anomaly.stats()
+        self.assertEqual(anomaly.list_anomalies(builders_only=False, page_size=500)["total"], ast["total"])
+        self.assertEqual(anomaly.list_anomalies(builders_only=True, page_size=500)["total"], ast["builders"])
+        self.assertEqual(anomaly.list_anomalies(only_hits=True, builders_only=False, page_size=500)["total"], ast["hits"])
+        self.assertEqual(anomaly.list_anomalies(only_hits=True, builders_only=False, ack="new", page_size=500)["total"], ast["new_hits"])
+
+        # 公司账号批量导入：模板生成/解析、只更新非空列、未知公司/无效代码报错
+        from app.services import company_accounts
+        tpl = export.company_account_template_xlsx([{"credit_code": code, "name": "测试公司二"}])
+        wb = load_workbook(io.BytesIO(tpl), read_only=True)
+        self.assertIn("公司账号导入", wb.sheetnames)
+        trows = list(wb["公司账号导入"].iter_rows(values_only=True))
+        self.assertEqual(trows[0][0], "统一社会信用代码")
+        self.assertEqual(trows[1][0], code)
+        wb.close()
+        self.assertTrue(company_accounts.parse_import_file("template.xlsx", tpl))
+
+        csv_raw = (
+            "统一社会信用代码,公司名称（可选）,政务网账号,政务网密码,三类人员延期账号,三类人员延期密码\n"
+            f"{code},测试公司二,acct-new,,delay-a,delay-p\n"
+            f"{code},测试公司二,,,,\n"
+            "91000000000000009T,不存在,g1,p1,,\n"
+            "bad,x,g2,p2,,\n"
+        ).encode("utf-8")
+        irows = company_accounts.parse_import_file("accounts.csv", csv_raw)
+        ires = company_accounts.import_accounts(irows, "tester")
+        self.assertEqual(ires["total"], 4)
+        self.assertEqual(ires["updated"], 1)
+        self.assertEqual(ires["blank"], 1)
+        self.assertEqual(ires["failed"], 2)
+        comp_after = companies.get_company(cid)
+        self.assertEqual(comp_after["gov_account"], "acct-new")
+        self.assertEqual(comp_after["gov_password"], "pw-demo")  # 空密码不覆盖原值
+        self.assertEqual(comp_after["delay_account"], "delay-a")
+        self.assertEqual(comp_after["delay_password"], "delay-p")
+
+        # 简称匹配公司库补全名称：唯一匹配才导入；匹配多家或匹配不到直接不导入
+        with db.get_db() as conn:
+            conn.execute("UPDATE companies SET name=? WHERE id=?", ("河南甲乙丙建设工程有限公司", cid))
+        code_amb = "91000000000000003U"
+        companies.add_companies([code_amb], username="tester")
+        cid_amb = companies.get_company_by_code(code_amb)["id"]
+        companies.update_company(cid_amb, {"name": "河南甲乙丙市政工程有限公司"}, "tester")
+        csv_short = (
+            "统一社会信用代码,公司名称（可选）,政务网账号,政务网密码,三类人员延期账号,三类人员延期密码\n"
+            ",甲乙丙建设,acct-by-name,,,\n"
+            ",甲乙丙,acct-amb,,,\n"
+            ",完全不存在公司,acct-x,,,\n"
+        ).encode("utf-8")
+        srows = company_accounts.parse_import_file("short_names.csv", csv_short)
+        sres = company_accounts.import_accounts(srows, "tester")
+        self.assertEqual(sres["updated"], 1)
+        self.assertEqual(sres["matched_by_name"], 1)
+        self.assertEqual(sres["failed"], 2)
+        self.assertEqual(len(sres["name_matches"]), 1)
+        self.assertEqual(sres["name_matches"][0]["company_name"], "河南甲乙丙建设工程有限公司")
+        self.assertEqual(companies.get_company(cid)["gov_account"], "acct-by-name")
+
+    def test_06_route_split_and_company_page_script(self):
+        from pathlib import Path
+        from app.routes import auth, companies as company_routes, features, operations, pages, system
+
+        def paths(mod):
+            return {r.path for r in mod.router.routes}
+
+        self.assertIn("/healthz", paths(pages))
+        self.assertIn("/admin/companies", paths(pages))
+        self.assertIn("/api/login", paths(auth))
+        self.assertIn("/api/account/columns", paths(auth))
+        self.assertIn("/api/admin/companies", paths(company_routes))
+        self.assertIn("/api/admin/companies/export", paths(company_routes))
+        self.assertIn("/api/admin/companies/{cid}/detail", paths(company_routes))
+        self.assertIn("/api/client/companies", paths(company_routes))
+        self.assertIn("/api/admin/alerts", paths(operations))
+        self.assertIn("/api/admin/anomalies", paths(operations))
+        self.assertIn("/api/admin/jobs/{job_id}/{action}", paths(operations))
+        self.assertIn("/api/admin/settings/{section}", paths(system))
+        self.assertIn("/api/admin/users", paths(system))
+        self.assertIn("/api/admin/backups/create", paths(system))
+        self.assertIn("/api/admin/phone/status", paths(system))
+        self.assertIn("/api/admin/person-alerts", paths(features))
+
+        tpl = (config.APP_DIR / "templates" / "admin" / "companies.html").read_text(encoding="utf-8")
+        self.assertIn("/static/admin-companies.js", tpl)
+        self.assertIn("QA_COMPANIES_CONFIG", tpl)
+        js_path = Path(config.APP_DIR / "static" / "admin-companies.js")
+        self.assertTrue(js_path.exists())
+        self.assertGreater(len(js_path.read_text(encoding="utf-8")), 10000)
 
 
 if __name__ == "__main__":

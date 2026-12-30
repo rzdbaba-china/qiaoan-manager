@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from .. import config, columns as column_defs, db, fields, security
-from ..services import companies, export, jobs, ops
+from ..services import companies, company_accounts, export, jobs, ops
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(config.APP_DIR / "templates"))
@@ -316,6 +317,54 @@ async def api_job_retry_failed(job_id: int, request: Request):
         job_id, kind, res["id"], len(new_items)), security.client_ip(request))
     return {"ok": True, "job_id": res["id"], "total": len(new_items),
             "message": "已创建重试任务 #%d：%d 项失败记录" % (res["id"], len(new_items))}
+
+
+# ---------------------------------------------------------------------------
+# 公司账号批量导入（政务网账号/密码、三类人员延期账号/密码）
+# ---------------------------------------------------------------------------
+@router.get("/api/admin/companies/account-import/template")
+def api_company_account_import_template(request: Request):
+    security.require_api_user(request, "admin")
+    with db.get_db() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT credit_code, name FROM companies ORDER BY id DESC").fetchall()]
+    raw = export.company_account_template_xlsx(rows)
+    fname = "公司账号批量导入模板.xlsx"
+    return Response(content=raw,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers=_download_headers(fname))
+
+
+@router.post("/api/admin/companies/account-import")
+async def api_company_account_import(request: Request):
+    user = security.require_api_user(request, "admin")
+    data = await _json(request)
+    filename = str(data.get("filename") or "").strip() or "import.xlsx"
+    b64 = str(data.get("data_base64") or "").strip()
+    if b64.startswith("data:") and "," in b64:
+        b64 = b64.split(",", 1)[1]
+    if not b64:
+        return JSONResponse({"ok": False, "message": "请选择要导入的模板文件"}, status_code=400)
+    try:
+        content = base64.b64decode(b64)
+    except Exception:
+        return JSONResponse({"ok": False, "message": "文件内容无法识别，请重新选择文件"}, status_code=400)
+    try:
+        rows = company_accounts.parse_import_file(filename, content)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "message": str(exc)}, status_code=400)
+    if not rows:
+        return JSONResponse({"ok": False, "message": "表格中没有可导入的数据行（请在模板中填写账号或密码）"}, status_code=400)
+    res = company_accounts.import_accounts(rows, user["username"])
+    if res["blank"] == res["total"]:
+        return JSONResponse({"ok": False, "message": "没有可导入的内容：模板中的账号/密码列都是空白，请填写后再上传"}, status_code=400)
+    msg = "导入完成：共 %d 行，更新 %d 家公司（%d 个字段，其中按名称匹配补全 %d 家），无变化 %d 行，空行跳过 %d 行，失败 %d 行" % (
+        res["total"], res["updated"], res["changed_fields"], res["matched_by_name"],
+        res["unchanged"], res["blank"], res["failed"])
+    db.audit(user["username"], "admin", "import_company_accounts",
+             "共 %d 行，更新 %d 家，失败 %d 行" % (res["total"], res["updated"], res["failed"]),
+             security.client_ip(request))
+    return {"ok": True, **res, "message": msg}
 
 
 # ---------------------------------------------------------------------------

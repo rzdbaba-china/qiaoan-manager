@@ -111,7 +111,7 @@ def tick(now: Optional[datetime] = None) -> None:
                     items = [(f"id:{r['id']}", r.get("name") or r["credit_code"]) for r in rows]
                     override = {k: v for k, v in sc.items() if k not in ("enabled", "mode", "daily_time", "weekly_day", "interval_hours")}
                     res = jobs.create_job("refresh", "VIP客户组每日更新（%d 家）" % len(items),
-                                          {"scope": "vip", "vip_daily": True, "override": override}, items, created_by="system")
+                                          {"scope": "vip", "vip_daily": True, "sync_detail": True, "override": override}, items, created_by="system")
                     _record("vip_refresh", "started", "任务 #%s：%d 家（VIP 客户组每日更新）" % (res["id"], len(items)))
                 else:
                     _record("vip_refresh", "skipped", "VIP 客户组暂无公司")
