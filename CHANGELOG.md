@@ -90,6 +90,7 @@ VIP 人员证书到期预警中心、公司数据变更提醒、预警处置闭�
 - 本机临时 uvicorn（独立临时 `QA_DATA_DIR`）冒烟通过：所有管理端页面 200；新增公司并编辑分组/负责人/账号；附件上传-下载-删除；预警处置保存与预警筛选字段；后台导出任务完成并下载 17 个工作表 xlsx；全局搜索定位；失败原因接口；客户端页面访问、`/admin` 跳公司列表、`/api/admin/companies` 不含政务网/延期账号密码、ops/导出/任务中心 403。
 - 临时服务与临时数据已清理，未触碰真实数据库。
 - 线上首次部署后深度验证发现 `/admin` 500：仪表盘模板用 `vip_persons.items` 被 Jinja 解析成字典方法而非 `items` 键，数据非空时下标访问报 `builtin_function_or_method object is not subscriptable`。已改为 `vip_persons['items']`，重新部署后线上复验 `/admin` 返回 200 且含人员证书预警入口；线上迁移版本 `[1, 2, 3]`，新表齐全，`/admin/companies`、`/admin/alerts`、`/admin/person-alerts`、`/admin/jobs`、`/admin/backup` 均 200，人员证书预警接口返回 200（含有效期人员 588 条），导出列表接口 200。
+- 安卓工程并入 `android/` 并配置 GitHub Actions：首次构建因 `android-actions/setup-android@v3` 执行 `sdkmanager tools` 在 runner 新版本 cmdline-tools 下报 `Failed to find package 'tools'` 失败；改为直接使用 `ubuntu-latest` 预装 Android SDK 并执行 `sdkmanager --licenses` 后，工作流 `Build Android APK` 全部步骤成功（commit `97ec872`，run `52692773696`），产出 Artifact `qiaoan-android-debug`（`app-debug.apk`，16,721 bytes，调试签名，可直接安装），已下载到项目目录 `qiaoan-android-debug.apk`。
 
 ---
 
