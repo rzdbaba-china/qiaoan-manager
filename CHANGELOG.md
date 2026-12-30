@@ -20,8 +20,8 @@
 - 同步更新 `android/README.md`。
 
 ### 验证
-- 本地无 Android SDK，推送 GitHub 后由 `.github/workflows/android.yml` 云端构建 APK，Actions 构建成功后下载新 APK 到项目目录并交付。
-- 代码侧保留原生登录回显：若反代返回 401/证书错误/未透传 Set-Cookie，页面会直接显示具体原因。
+- 推送 GitHub（commit `deb7a17`）后 GitHub Actions `Build Android APK` 全部步骤成功（run `52694863805`），Artifact `qiaoan-android-debug` 下载到项目目录 `qiaoan-android-debug.apk`：23,357 bytes，调试签名完整（APK Sig Block 存在），dex 已确认包含 `QiaoanAndroid`、`/api/login`、`qa_session` 原生登录逻辑；SHA256 `4E98220E35F21BE5FA2B556AB28FD09395A2B6FA3C0C5C31281C8A33B3C54185`。
+- 代码侧保留原生登录回显：若反代返回 401/证书错误/未透传 Set-Cookie，登录页会直接显示具体原因，便于后续定位。
 
 ---
 
