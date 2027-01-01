@@ -2,7 +2,7 @@
 {% block title %}人员证书到期预警 · {{ app_name }}{% endblock %}
 {% block body %}
 <style>
-  #pa-stats .stat.active { border-color: var(--primary); background: #f0f7ff; box-shadow: 0 0 0 2px rgba(49, 110, 168, .18); }
+  #pa-stats .stat.active { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 2px var(--primary-soft); }
 </style>
 <div class="page">
   <div class="page-head">
@@ -68,7 +68,7 @@
     }
     if (key === 'days_left') {
       var v = r.days_left;
-      var c = v < 0 ? '#b91c1c' : (v <= 90 ? '#b45309' : '');
+      var c = v < 0 ? 'var(--danger-fg)' : (v <= 90 ? 'var(--warn-fg)' : '');
       return '<span style="font-weight:700;' + (c ? 'color:' + c : '') + '">' + QA.esc(v) + '</span>';
     }
     if (key === 'personname') return '<b>' + QA.esc(r.personname || '') + '</b>';

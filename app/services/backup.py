@@ -11,8 +11,15 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
+
+import requests
 
 from .. import config, db
+
+
+class WebDAVError(Exception):
+    """WebDAV 连接或上传失败。"""
 
 
 def _sqlite_backup_to(dest: Path) -> None:
@@ -90,6 +97,215 @@ def locate_backup(filename: str) -> Optional[Path]:
         return None
     p = config.BACKUP_DIR / name
     return p if p.exists() else None
+
+
+# ---------------------------------------------------------------------------
+# WebDAV 异地备份
+# ---------------------------------------------------------------------------
+def _webdav_conf(settings: Optional[dict] = None) -> dict:
+    settings = settings or db.get_settings()
+    return dict(settings.get("backup") or {})
+
+
+def _webdav_base_url(conf: dict) -> str:
+    url = str(conf.get("webdav_url") or "").strip()
+    if not url:
+        raise WebDAVError("未填写 WebDAV 地址")
+    if not url.lower().startswith(("http://", "https://")):
+        raise WebDAVError("WebDAV 地址需要以 http:// 或 https:// 开头")
+    return url.rstrip("/")
+
+
+def _webdav_auth(conf: dict):
+    user = str(conf.get("webdav_username") or "").strip()
+    pwd = str(conf.get("webdav_password") or "")
+    return (user, pwd) if user else None
+
+
+def _webdav_dir_segments(conf: dict) -> list[str]:
+    raw = str(conf.get("webdav_dir") or "").replace("\\", "/").strip().strip("/")
+    if not raw:
+        return []
+    segs = []
+    for s in raw.split("/"):
+        s = s.strip()
+        if not s or s == ".":
+            continue
+        if s == "..":
+            raise WebDAVError("WebDAV 子目录不能包含 ..")
+        segs.append(s)
+    return segs
+
+
+def _webdav_dir_url(conf: dict) -> str:
+    url = _webdav_base_url(conf)
+    for seg in _webdav_dir_segments(conf):
+        url += "/" + quote(seg, safe="")
+    return url
+
+
+def _http_error_text(resp, action: str = "请求") -> str:
+    code = int(resp.status_code)
+    if code in (401, 403):
+        return f"WebDAV 认证失败或无权限（HTTP {code}）"
+    if code == 404:
+        return "WebDAV 地址不存在（HTTP 404），请检查地址和子目录"
+    if code == 405:
+        return "WebDAV 服务器不允许该操作（HTTP 405）"
+    if code == 409:
+        return "WebDAV 上级目录不存在（HTTP 409）"
+    if code == 507:
+        return "WebDAV 存储空间不足（HTTP 507）"
+    return f"WebDAV {action}失败（HTTP {code}）"
+
+
+def _webdav_ensure_dir(conf: dict) -> str:
+    """逐级创建 WebDAV 子目录，返回最终目录 URL。"""
+    url = _webdav_base_url(conf)
+    auth = _webdav_auth(conf)
+    verify = bool(conf.get("webdav_verify_ssl", True))
+    for seg in _webdav_dir_segments(conf):
+        url += "/" + quote(seg, safe="")
+        try:
+            r = requests.request("MKCOL", url, auth=auth, verify=verify,
+                                 timeout=(10, 30), allow_redirects=True)
+        except requests.exceptions.SSLError as exc:
+            raise WebDAVError("WebDAV SSL 证书校验失败，可取消「校验证书」后重试") from exc
+        except requests.RequestException as exc:
+            raise WebDAVError(f"连接 WebDAV 失败：{exc}") from exc
+        # 201=创建成功；405=已存在；部分服务对已存在目录返回 200/204/301
+        if r.status_code not in (200, 201, 204, 301, 302, 405):
+            raise WebDAVError(_http_error_text(r, "创建目录"))
+    return url
+
+
+def test_webdav(settings: Optional[dict] = None) -> dict:
+    """测试 WebDAV 地址与账号是否可用，并尝试创建配置的子目录。"""
+    conf = _webdav_conf(settings)
+    try:
+        base = _webdav_base_url(conf)
+        auth = _webdav_auth(conf)
+        verify = bool(conf.get("webdav_verify_ssl", True))
+        try:
+            r = requests.request("PROPFIND", base, headers={"Depth": "0"}, auth=auth,
+                                 verify=verify, timeout=(10, 20), allow_redirects=True)
+        except requests.exceptions.SSLError as exc:
+            raise WebDAVError("WebDAV SSL 证书校验失败，可取消「校验证书」后重试") from exc
+        except requests.RequestException as exc:
+            raise WebDAVError(f"连接 WebDAV 失败：{exc}") from exc
+        if r.status_code not in (200, 207):
+            # 有些服务不允许对根目录 PROPFIND，尝试用 OPTIONS 再判断一次
+            if r.status_code == 405:
+                try:
+                    o = requests.request("OPTIONS", base, auth=auth, verify=verify,
+                                         timeout=(10, 20), allow_redirects=True)
+                    if o.status_code in (200, 204):
+                        pass
+                    else:
+                        raise WebDAVError(_http_error_text(o, "连接"))
+                except requests.RequestException as exc:
+                    raise WebDAVError(f"连接 WebDAV 失败：{exc}") from exc
+            else:
+                raise WebDAVError(_http_error_text(r, "连接"))
+        _webdav_ensure_dir(conf)
+        return {"ok": True, "message": "WebDAV 连接成功，目录可访问"}
+    except WebDAVError as exc:
+        return {"ok": False, "message": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "message": f"WebDAV 测试失败：{type(exc).__name__}: {str(exc)[:150]}"}
+
+
+def _update_webdav_log(filename: str, ok: bool, message: str) -> None:
+    try:
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE backup_logs SET webdav_status=?, webdav_message=? WHERE id=("
+                "SELECT id FROM backup_logs WHERE filename=? ORDER BY id DESC LIMIT 1)",
+                ("ok" if ok else "failed", (message or "")[:300], filename),
+            )
+    except Exception:
+        pass
+
+
+def upload_backup_to_webdav(filename: str, settings: Optional[dict] = None) -> dict:
+    """把本地备份 zip 上传到 WebDAV，并记录上传状态与最近错误。"""
+    p = locate_backup(filename)
+    if not p:
+        return {"ok": False, "message": "备份文件不存在"}
+    conf = _webdav_conf(settings)
+    try:
+        dir_url = _webdav_ensure_dir(conf)
+        remote_url = dir_url + "/" + quote(p.name)
+        auth = _webdav_auth(conf)
+        verify = bool(conf.get("webdav_verify_ssl", True))
+        try:
+            with p.open("rb") as fh:
+                r = requests.put(remote_url, data=fh, auth=auth, verify=verify, timeout=(10, 180))
+        except requests.exceptions.SSLError as exc:
+            raise WebDAVError("WebDAV SSL 证书校验失败，可取消「校验证书」后重试") from exc
+        except requests.RequestException as exc:
+            raise WebDAVError(f"上传 WebDAV 失败：{exc}") from exc
+        if r.status_code not in (200, 201, 204):
+            raise WebDAVError(_http_error_text(r, "上传"))
+        now = config.now_str()
+        _update_webdav_log(p.name, True, "上传成功")
+        db.update_section("backup", {"last_webdav_at": now, "last_webdav_error": ""})
+        return {"ok": True, "message": "已上传到 WebDAV：%s" % p.name, "filename": p.name}
+    except WebDAVError as exc:
+        msg = str(exc)
+        _update_webdav_log(p.name, False, msg)
+        try:
+            db.update_section("backup", {"last_webdav_error": msg[:300]})
+        except Exception:
+            pass
+        return {"ok": False, "message": msg}
+    except Exception as exc:  # noqa: BLE001
+        msg = f"上传 WebDAV 失败：{type(exc).__name__}: {str(exc)[:150]}"
+        _update_webdav_log(p.name, False, msg)
+        try:
+            db.update_section("backup", {"last_webdav_error": msg[:300]})
+        except Exception:
+            pass
+        return {"ok": False, "message": msg}
+
+
+def sync_backup_to_webdav(filename: str, settings: Optional[dict] = None, force: bool = False) -> dict:
+    """按设置同步备份到 WebDAV；未启用时跳过（force=True 用于手动点击上传）。"""
+    conf = _webdav_conf(settings)
+    if not force and not conf.get("webdav_enabled"):
+        return {"ok": False, "skipped": True, "message": "未启用 WebDAV 备份"}
+    if not str(conf.get("webdav_url") or "").strip():
+        msg = "未填写 WebDAV 地址"
+        _update_webdav_log(filename, False, msg)
+        return {"ok": False, "message": msg}
+    return upload_backup_to_webdav(filename, settings=settings)
+
+
+def backup_now_to_webdav(username: str = "", note: str = "") -> dict:
+    """立即生成一份完整备份并上传到 WebDAV（使用已保存的 WebDAV 配置）。"""
+    conf = _webdav_conf()
+    if not str(conf.get("webdav_url") or "").strip():
+        return {"ok": False, "message": "请先填写并保存 WebDAV 地址和账号"}
+    label = (note or "").strip()[:100] or "立即备份到 WebDAV"
+    res = create_backup(kind="manual", username=username, note=label)
+    download = "/api/admin/backups/download/" + res["filename"]
+    up = upload_backup_to_webdav(res["filename"])
+    if up.get("ok"):
+        return {
+            "ok": True,
+            "message": "备份已生成并上传到 WebDAV：%s（%.1f KB）" % (res["filename"], res["size"] / 1024.0),
+            "filename": res["filename"], "path": res["path"], "size": res["size"],
+            "created_at": res["created_at"], "meta": res.get("meta"), "download": download,
+            "webdav": up,
+        }
+    return {
+        "ok": False,
+        "message": "本地备份已生成（%s），但上传 WebDAV 失败：%s" % (
+            res["filename"], up.get("message") or "未知错误"),
+        "filename": res["filename"], "path": res["path"], "size": res["size"],
+        "created_at": res["created_at"], "meta": res.get("meta"), "download": download,
+        "webdav": up,
+    }
 
 
 def import_backup(zip_bytes: bytes, username: str = "", note: str = "") -> dict:

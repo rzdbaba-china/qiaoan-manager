@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import random
 import re
 import threading
@@ -33,6 +34,33 @@ class CaptchaFailed(HnError):
 
 class RateLimited(HnError):
     pass
+
+
+# 验证码接口被限流后的全进程短时冷却：冷却期内直接快速失败，不再连续重试加重限流。
+_CAPTCHA_COOLDOWN_SECONDS = float(os.getenv("HN_CAPTCHA_COOLDOWN", "60") or 60)
+_captcha_block_until = 0.0
+_captcha_block_lock = threading.Lock()
+
+
+def _captcha_cooldown_remaining() -> float:
+    with _captcha_block_lock:
+        return max(0.0, _captcha_block_until - time.monotonic())
+
+
+def _block_captcha_endpoint() -> float:
+    global _captcha_block_until
+    with _captcha_block_lock:
+        until = time.monotonic() + _CAPTCHA_COOLDOWN_SECONDS
+        if until > _captcha_block_until:
+            _captcha_block_until = until
+        return max(1.0, _captcha_block_until - time.monotonic())
+
+
+def _captcha_rate_limit_message() -> str:
+    remain = _captcha_cooldown_remaining()
+    if remain > 0:
+        return "验证码接口被限流，请约 %d 秒后再试" % int(remain + 0.999)
+    return "验证码接口被限流，请稍后再试"
 
 
 # ---------------------------------------------------------------------------
@@ -265,12 +293,17 @@ class HnFetcher:
 
     # ---------- 验证码 ----------
     def solve_captcha(self) -> bool:
+        if _captcha_cooldown_remaining() > 0:
+            raise RateLimited(_captcha_rate_limit_message())
         last = ""
         for attempt in range(1, self.captcha_retries + 1):
             try:
                 self._gap(0.5)
-                self.s.get(config.HN_BASE + "/company/toYzm", timeout=self.timeout,
-                           headers={"Referer": config.HN_BASE + "/"})
+                page = self.s.get(config.HN_BASE + "/company/toYzm", timeout=self.timeout,
+                                  headers={"Referer": config.HN_BASE + "/"})
+                if page.status_code == 429:
+                    _block_captcha_endpoint()
+                    raise RateLimited(_captcha_rate_limit_message())
                 self._gap(0.5)
                 cap = self.s.get(
                     config.HN_BASE + "/captcha/captchaImage1",
@@ -279,9 +312,8 @@ class HnFetcher:
                     headers={"Referer": config.HN_BASE + "/company/toYzm"},
                 )
                 if cap.status_code == 429:
-                    last = "验证码接口被限流"
-                    self._sleep(min(self.backoff_max, self.backoff_base * attempt))
-                    continue
+                    _block_captcha_endpoint()
+                    raise RateLimited(_captcha_rate_limit_message())
                 if cap.status_code != 200 or not cap.content:
                     last = "验证码图片 HTTP %s" % cap.status_code
                     self._sleep(self.captcha_interval)
@@ -298,11 +330,16 @@ class HnFetcher:
                     timeout=self.timeout,
                     headers={"X-Requested-With": "XMLHttpRequest", "Referer": config.HN_BASE + "/company/toYzm"},
                 )
+                if t.status_code == 429:
+                    _block_captcha_endpoint()
+                    raise RateLimited(_captcha_rate_limit_message())
                 if '"code":0' in t.text.replace(" ", ""):
                     self.token_ready = True
                     self.log("验证码通过（第 %d 次尝试）" % attempt)
                     return True
                 last = "验证码校验未通过: %s" % t.text[:80]
+            except RateLimited:
+                raise
             except Exception as exc:  # noqa: BLE001
                 last = "验证码异常: %s" % str(exc)[:80]
             self._sleep(self.captcha_interval)
@@ -469,6 +506,9 @@ class HnFetcher:
         started = time.monotonic()
         self._check_cancel()
         rec: dict[str, Any] = {"code": code, "status": "ok", "error": ""}
+        if _captcha_cooldown_remaining() > 0:
+            # 交给任务层统一停止批量查询，避免冷却期内把剩余公司逐家标记为失败
+            raise RateLimited(_captcha_rate_limit_message())
         try:
             if not self.warmed:
                 self.warm()
@@ -489,6 +529,8 @@ class HnFetcher:
                 j = self.post_qual(code)
                 rows = j.get("rows") or []
                 qual_total = int(j.get("total") or len(rows))
+            except RateLimited:
+                raise
             except Exception as exc:  # noqa: BLE001
                 qual_err = str(exc)[:150]
 
@@ -597,6 +639,8 @@ class HnFetcher:
                 rec["status"] = "partial" if (name or lic or certids or detail) else "error"
             elif not (name or lic or certids):
                 rec["status"] = "notfound"
+        except RateLimited:
+            raise
         except Exception as exc:  # noqa: BLE001
             rec["status"] = "error"
             rec["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:150])

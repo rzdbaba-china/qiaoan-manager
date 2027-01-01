@@ -282,8 +282,14 @@ def fetch_detail(cid: int, log_fn=None, should_cancel=None) -> dict:
         prefetch = None
     with _DETAIL_LOCK:
         try:
+            ocr_fn = None
+            try:
+                from .hngcjs import make_ocr
+                ocr_fn = make_ocr(db.get_settings()).recognize
+            except Exception:
+                ocr_fn = None
             data = get_company(code, corpname=name or None, refresh=True, cache=False,
-                               should_cancel=should_cancel, prefetched=prefetch)
+                               should_cancel=should_cancel, prefetched=prefetch, ocr_fn=ocr_fn)
         except Exception as exc:  # noqa: BLE001
             log("详尽信息抓取失败：%s" % str(exc)[:150])
             return {"ok": False, "message": str(exc)[:200]}
@@ -472,6 +478,7 @@ def render_company_html(det: dict) -> str:
     view["tech"] = persons.get("technical_workers") or []
     view["titles"] = persons.get("titles") or []
     view["detail_fetched_at"] = det.get("fetched_at") or ""
+    view["version"] = config.VERSION
     env = Environment(
         loader=FileSystemLoader(str(config.APP_DIR / "templates")),
         autoescape=select_autoescape(["html", "xml"]),

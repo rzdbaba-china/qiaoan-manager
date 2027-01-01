@@ -4,11 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}{{ app_name }}{% endblock %}</title>
+<script src="/static/theme.js?v={{ version }}"></script>
 <link rel="stylesheet" href="/static/app.css?v={{ version }}">
 </head>
 <body{% if user and user.role != 'admin' %} class="ro-mode"{% endif %}>
 <header class="topbar">
-  <div class="brand">{{ app_short }}<small>已售公司信息管理系统</small></div>
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">侨</span>
+    <span class="brand-text"><strong>{{ app_short }}</strong><small>已售公司信息管理系统</small></span>
+  </div>
   {% if user %}
   <div class="gsearch" id="gsearch">
     <input type="search" id="gsearch-input" placeholder="全局搜索：公司名称 / 信用代码 / 法人 / 电话 / 备注" autocomplete="off" aria-label="全局搜索">
@@ -34,6 +38,7 @@
     {% endif %}
   </nav>
   <div class="userbox">
+    <div class="theme-menu" id="theme-menu"></div>
     <span>{{ user.display_name or user.username }}（{{ '管理端' if user.role == 'admin' else '客户端·只读' }}）</span>
     <button type="button" onclick="QA.openChangePassword()">改密</button>
     <button type="button" onclick="QA.logout()">退出</button>

@@ -302,7 +302,7 @@ def _daily_bump(day: str) -> int:
 
 def _run_refresh(job_id: int, params: dict) -> None:
     from . import companies, detail_auto
-    from .hngcjs import make_fetcher
+    from .hngcjs import RateLimited, make_fetcher
 
     settings = db.get_settings()
     sched = dict(settings.get("schedule") or {})
@@ -399,7 +399,15 @@ def _run_refresh(job_id: int, params: dict) -> None:
 
         _set_job(job_id, current="%s %s" % (code, label))
         started = time.monotonic()
-        rec = fetcher.fetch(code)
+        try:
+            rec = fetcher.fetch(code)
+        except RateLimited as exc:
+            remain_n = len(pending) - idx + 1
+            job_log(job_id, "验证码接口被限流，批量查询已停止（剩余 %d 家未查询）：%s" % (remain_n, exc))
+            _set_job(job_id, status="failed",
+                     message="验证码接口被限流，请稍后再试（剩余 %d 家未查询）" % remain_n,
+                     current="", finished_at=config.now_str())
+            return
         prefetch = rec.pop("_prefetch", None)
         status = rec.get("status") or "error"
         applied = companies.apply_fetch_result(cid, rec)

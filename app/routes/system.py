@@ -180,10 +180,33 @@ async def api_admin_settings_save(request: Request, section: str):
         except Exception:
             new_section["daily_time"] = "01:30"
     if section == "backup":
+        # 密码留空表示保持原值（页面不显示已保存密码）
+        if "webdav_password" in data and not str(data.get("webdav_password") or "").strip():
+            new_section["webdav_password"] = base.get("webdav_password") or ""
         try:
-            new_section["remind_days"] = max(0, int(new_section.get("remind_days") or 0))
+            new_section["remind_days"] = max(0, min(3650, int(new_section.get("remind_days") or 0)))
         except Exception:
             new_section["remind_days"] = 7
+        try:
+            new_section["auto_backup_days"] = max(0, min(3650, int(new_section.get("auto_backup_days") or 0)))
+        except Exception:
+            new_section["auto_backup_days"] = 0
+        t = str(new_section.get("auto_time") or "").strip()
+        try:
+            hh, mm = [int(x) for x in t.split(":")[:2]]
+            assert 0 <= hh <= 23 and 0 <= mm <= 59
+            new_section["auto_time"] = "%02d:%02d" % (hh, mm)
+        except Exception:
+            new_section["auto_time"] = "03:00"
+        new_section["webdav_url"] = str(new_section.get("webdav_url") or "").strip()
+        new_section["webdav_username"] = str(new_section.get("webdav_username") or "").strip()
+        new_section["webdav_dir"] = str(new_section.get("webdav_dir") or "").strip().strip("/")
+        if ".." in new_section["webdav_dir"].replace("\\", "/").split("/"):
+            raise HTTPException(400, "WebDAV 子目录不能包含 ..")
+        if new_section["webdav_url"] and not new_section["webdav_url"].lower().startswith(("http://", "https://")):
+            raise HTTPException(400, "WebDAV 地址需要以 http:// 或 https:// 开头")
+        if new_section.get("webdav_enabled") and not new_section["webdav_url"]:
+            raise HTTPException(400, "启用 WebDAV 备份前请先填写 WebDAV 地址")
     if section == "alarm":
         for k in ("safety_days", "qual_days"):
             vals = new_section.get(k) or []
@@ -296,9 +319,64 @@ async def api_admin_backup_create(request: Request):
     user = _require_admin(request)
     data = await _json_body(request)
     res = backup.create_backup(kind="manual", username=user["username"], note=(data.get("note") or "")[:100])
+    wd = backup.sync_backup_to_webdav(res["filename"])
+    msg = "备份已生成：%s（%.1f KB）" % (res["filename"], res["size"] / 1024)
+    if not wd.get("skipped"):
+        if wd.get("ok"):
+            msg += "；已上传 WebDAV"
+        else:
+            msg += "；WebDAV 上传失败：%s" % (wd.get("message") or "未知错误")
     db.audit(user["username"], "admin", "backup_create", res["filename"], security.client_ip(request))
-    return {"ok": True, "message": "备份已生成：%s（%.1f KB）" % (res["filename"], res["size"] / 1024), **res,
+    return {"ok": True, "message": msg, **res, "webdav": wd,
             "download": "/api/admin/backups/download/" + res["filename"]}
+
+
+@router.post("/api/admin/backups/create-webdav")
+async def api_admin_backup_create_webdav(request: Request):
+    """立即生成一份新的完整备份并上传到已保存的 WebDAV。"""
+    user = _require_admin(request)
+    data = await _json_body(request)
+    res = backup.backup_now_to_webdav(username=user["username"], note=(data.get("note") or "")[:100])
+    db.audit(user["username"], "admin", "backup_create_webdav",
+             "%s %s" % (res.get("filename") or "-", "ok" if res.get("ok") else "failed"),
+             security.client_ip(request))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@router.post("/api/admin/backup/webdav/test")
+async def api_admin_backup_webdav_test(request: Request):
+    _require_admin(request)
+    data = await _json_body(request)
+    base = dict(db.get_settings().get("backup") or {})
+    conf = dict(base)
+    for k in ("webdav_url", "webdav_username", "webdav_dir"):
+        if k in data:
+            conf[k] = data.get(k) or ""
+    if "webdav_password" in data and str(data.get("webdav_password") or "").strip():
+        conf["webdav_password"] = data.get("webdav_password")
+    for k in ("webdav_verify_ssl", "webdav_enabled"):
+        if k in data:
+            v = data.get(k)
+            conf[k] = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
+    res = backup.test_webdav({"backup": conf})
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@router.post("/api/admin/backups/{filename}/webdav")
+async def api_admin_backup_upload_webdav(request: Request, filename: str):
+    user = _require_admin(request)
+    if not backup.locate_backup(filename):
+        raise HTTPException(404, "备份文件不存在")
+    res = backup.sync_backup_to_webdav(filename, force=True)
+    db.audit(user["username"], "admin", "backup_webdav_upload", "%s %s" % (filename, "ok" if res.get("ok") else "failed"),
+             security.client_ip(request))
+    if not res.get("ok"):
+        return JSONResponse(res, status_code=400)
+    return res
 
 
 @router.get("/api/admin/backups/download/{filename}")

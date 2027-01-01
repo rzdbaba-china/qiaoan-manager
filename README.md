@@ -96,11 +96,14 @@ qiaoan-manager/
 - 结果写回公司「电话」「全部电话」「电话来源」「电话更新时间」；支持单查/批量查/任务中心「无电话号码获取」，任务形式运行。查询到工商已注销的公司会自动纳入异常公司并标注「工商已注销」。
 - 登录态：设置页显示企查查/天眼查是否已登录；「扫码登录」用无头浏览器打开登录页，自动识别并**裁切放大纯二维码（600×600）**在页面以大图展示；「检查登录态」为单次任务；企查查/天眼查各有独立「清除登录」按钮，只清对应平台 Cookie 与登录标记，不影响另一个平台，清除后可重新扫码。
 - 注意：企查查登录态与设备（浏览器 profile）绑定，容器内首次需在容器里扫码；天眼查可导入 `auth_cookies.json`。
+- 界面配色：支持 7 套主题（柔和灰蓝（默认，低亮度更护眼）/清爽明亮/深色夜间/暖纸色/护眼绿/紫罗兰/墨金奢华），右上角「配色」按钮切换并自动记住选择；登录页与企业详情独立页同样适配。全局采用香槟金细线、渐变卡片、分段胶囊标签页与卡片式开关的奢华精修风格，系统设置页标签/输入框统一对齐。
 - 详细改动原因与验证记录见根目录 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ### 6. 备份与恢复
-- 备份 zip 内含 `qiaoan.db`（SQLite backup API 在线备份）、`settings.json`、`meta.json`；存于 `data/backups/qiaoan-backup-YYYYMMDD-HHMMSS.zip`，可在页面下载。
+- 备份 zip 内含 `qiaoan.db`（SQLite backup API 在线备份）、`settings.json`、`meta.json`、附件归档；存于 `data/backups/qiaoan-backup-YYYYMMDD-HHMMSS.zip`，可在页面下载。
 - 导入：校验 zip/数据库完整性/必要表 → **自动生成一份「导入前自动」备份** → 覆盖数据库并恢复设置 → 需重新登录。
+- 自动备份：`backup.auto_backup_days`（每隔 N 天自动生成完整备份，0=关闭）+ `backup.auto_time`（默认 03:00）；调度器到点执行并记录在调度记录。
+- WebDAV 异地备份：在「资料备份」页填写 WebDAV 地址、子目录、用户名、密码并启用；手动备份和自动备份都会上传一份 zip 到 WebDAV 指定目录，备份记录里显示上传状态；支持测试连接、补传历史备份，以及「立即备份到 WebDAV」一键生成新备份并上传。
 - 提醒：`backup.remind_days`（默认 7 天，0=关闭）；超期未备份时仪表盘显示提醒条 + 消息通知；调度器每天最多提醒一次。
 
 ## 四、Docker 化与部署（已上线）
@@ -110,6 +113,7 @@ qiaoan-manager/
 - 部署目录：`/docker/qiaoan-manager`（源码 + `docker-compose.yml` + `.env` + `data/` 数据卷）
 - 访问地址：<http://192.168.50.138:8692>（宿主机 8692 → 容器 8000，健康检查 `/healthz`）
 - 容器 / 镜像：`qiaoan-manager` / `qiaoan-manager:latest`（约 2.07GB，含 chromium、fonts-noto-cjk、ddddocr）
+- 多架构镜像（linux/amd64 + linux/arm64）：`/docker/qiaoan-manager/qiaoan-manager-2.4.4-multiarch.oci.tar`，在目标机器执行 `docker load -i qiaoan-manager-2.4.4-multiarch.oci.tar` 得到 `qiaoan-manager:2.4.4-multiarch`（x86 与 Armbian 均已验证）。
 - `.env`（权限 600，**不进仓库**）：`QA_WEB_PORT=8692`、`QA_ADMIN_PASSWORD`、`QA_CLIENT_PASSWORD`（首次启动时用于创建 admin/client 默认账号；服务器上的实际密码见服务器 `/docker/qiaoan-manager/.env`）
 - Dockerfile 已将 apt 源换为腾讯云、pip 源换为清华（服务器直连 deb.debian.org / 阿里云均实测被限速）
 

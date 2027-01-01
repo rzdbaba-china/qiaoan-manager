@@ -2,7 +2,7 @@
 {% block title %}异常人员名单 · {{ app_name }}{% endblock %}
 {% block body %}
 <style>
-  #an-stats .stat.active { border-color: var(--primary); background: #f0f7ff; box-shadow: 0 0 0 2px rgba(49, 110, 168, .18); }
+  #an-stats .stat.active { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 2px var(--primary-soft); }
   #an-stats .stat.no-click { cursor: default; }
   #an-stats .stat.no-click:hover { border-color: var(--line); transform: none; }
 </style>
@@ -120,7 +120,7 @@
     if (key === 'label_reasons') return QA.esc(r.label_reasons || '');
     if (key === 'effectdate') return QA.esc(fmtTs(r.effectdate));
     if (key === 'company_name') {
-      return r.is_hit ? '<b style="color:#b91c1c">' + QA.esc(r.company_name || ('#' + r.hit_company_id)) + '</b>' + (r.hit_vip ? ' <span class="pill purple">VIP</span>' : '') : '<span class="muted">—</span>';
+      return r.is_hit ? '<b class="text-danger">' + QA.esc(r.company_name || ('#' + r.hit_company_id)) + '</b>' + (r.hit_vip ? ' <span class="pill purple">VIP</span>' : '') : '<span class="muted">—</span>';
     }
     if (key === 'hit_status') return hitStatusHtml(r);
     if (key === 'resolution') return r.resolution ? QA.esc(r.resolution) : '<span class="muted">—</span>';

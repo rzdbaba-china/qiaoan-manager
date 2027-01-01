@@ -1,55 +1,236 @@
 {% extends "base.html" %}
 {% block title %}资料备份 · {{ app_name }}{% endblock %}
 {% block body %}
-<div class="page">
-  <div class="page-head">
-    <h1>资料备份与恢复</h1>
-    <div class="sub">备份内容：完整数据库（公司、详尽信息、异常名单、任务、账号、设置）以及附件归档目录（attachments/）。备份文件为 zip，可下载保存到本地或异地。</div>
-  </div>
-
-  <div class="card">
-    <h2>备份提醒周期</h2>
-    <div class="toolbar">
-      <label class="inline">每隔 <input type="number" id="remind-days" min="0" value="{{ settings.backup.remind_days }}" style="width:80px"> 天提醒管理端手动备份（0 = 不提醒）</label>
-      <button class="btn primary" id="save-remind">保存</button>
-      <span class="sep"></span>
-      <span class="muted small">上次备份：<b id="last-backup">{{ settings.backup.last_backup_at or '尚未备份' }}</b></span>
-      <span class="muted small" id="last-ago"></span>
+{% set bk = settings.backup %}
+{% set auto_days = bk.auto_backup_days or 0 %}
+<div class="page backup-page">
+  <div class="backup-hero">
+    <div class="backup-hero-main">
+      <span class="backup-kicker">数据安全中心</span>
+      <h1>资料备份与恢复</h1>
+      <p>完整备份包含数据库与附件归档，支持本地下载、定时自动备份以及 WebDAV 异地备份，建议定期异地留存一份。</p>
     </div>
-    <div class="small muted mt8">开启后：超过提醒周期未备份时，仪表盘会显示黄色提醒条，并在消息通知中提示管理员。</div>
+    <div class="backup-hero-tags" aria-hidden="true">
+      <span class="backup-hero-tag"><i class="dot blue"></i>本地 zip 备份</span>
+      <span class="backup-hero-tag"><i class="dot green"></i>自动定时</span>
+      <span class="backup-hero-tag"><i class="dot purple"></i>WebDAV 异地</span>
+    </div>
   </div>
 
-  <div class="card">
-    <h2>立即创建完整备份</h2>
-    <div class="toolbar">
-      <input type="text" id="bk-note" placeholder="备份备注（可选），如：12月月度备份" style="width:300px">
-      <button class="btn primary" id="btn-create">立即备份并下载</button>
+  <div class="backup-stats">
+    <div class="backup-stat">
+      <span class="backup-stat-ico blue" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+      </span>
+      <div class="backup-stat-body">
+        <div class="backup-stat-label">上次完整备份</div>
+        <div class="backup-stat-value small-value" id="last-backup">{{ bk.last_backup_at or '尚未备份' }}</div>
+        <div class="backup-stat-hint" id="last-ago"></div>
+      </div>
+    </div>
+    <div class="backup-stat">
+      <span class="backup-stat-ico green" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>
+      </span>
+      <div class="backup-stat-body">
+        <div class="backup-stat-label">自动备份</div>
+        <div class="backup-stat-value">{{ '每 ' ~ auto_days ~ ' 天' if auto_days > 0 else '未开启' }}</div>
+        <div class="backup-stat-hint">{{ '每天 ' ~ (bk.auto_time or '03:00') ~ ' 执行' if auto_days > 0 else '可按天数和时间自动执行' }}</div>
+      </div>
+    </div>
+    <div class="backup-stat">
+      <span class="backup-stat-ico purple" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a5 5 0 0 1-.6-9.96A6 6 0 0 1 18 9a4.5 4.5 0 0 1 1 8.9"/><path d="M12 12v7M9.5 16.5 12 19l2.5-2.5"/></svg>
+      </span>
+      <div class="backup-stat-body">
+        <div class="backup-stat-label">WebDAV 异地备份</div>
+        <div class="backup-stat-value">{{ '已启用' if bk.webdav_enabled else '未开启' }}</div>
+        <div class="backup-stat-hint">{{ '上次上传 ' ~ bk.last_webdav_at if bk.last_webdav_at else ('已配置，尚未上传' if bk.webdav_url else '尚未配置 WebDAV') }}</div>
+      </div>
+    </div>
+    <div class="backup-stat">
+      <span class="backup-stat-ico amber" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 7v4h6V7M8 17h8"/></svg>
+      </span>
+      <div class="backup-stat-body">
+        <div class="backup-stat-label">本地备份文件</div>
+        <div class="backup-stat-value">{{ backups|length }} 份</div>
+        <div class="backup-stat-hint">保存在服务器 data/backups/</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card backup-action-card">
+    <div class="backup-card-head">
+      <div class="backup-card-title">
+        <h2>手动备份</h2>
+        <p>立即生成一份完整备份 zip（数据库 + 附件），可同时下载到本地；如果已配置 WebDAV，也可以一键备份到异地。</p>
+      </div>
+    </div>
+    <div class="backup-note-row">
+      <input type="text" id="bk-note" placeholder="备份备注（可选），如：12月月度备份" maxlength="100" aria-label="备份备注">
+      <div class="backup-note-actions">
+        <button class="btn primary" id="btn-create">立即备份并下载</button>
+        <button class="btn webdav" id="btn-backup-webdav">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+          立即备份到 WebDAV
+        </button>
+      </div>
+    </div>
+    <div class="backup-quick-tip">
+      {% if bk.webdav_url %}
+      <span class="backup-quick-dot ok"></span>已保存 WebDAV 地址：<b>{{ bk.webdav_url }}</b>{% if not bk.webdav_enabled %}（自动上传未开启，但手动「立即备份到 WebDAV」仍可使用）{% endif %}
+      {% else %}
+      <span class="backup-quick-dot warn"></span>还没有配置 WebDAV 地址，请先在下方「WebDAV 异地备份」中填写并保存。
+      {% endif %}
     </div>
     <div id="bk-result" class="mt12"></div>
   </div>
 
-  <div class="card">
-    <h2>导出整个系统（Excel 业务数据）</h2>
-    <div class="small muted mb8">把所有公司信息、资质资格、注册人员、三类人员、特种工人、技术工人、职称人员、异常注册人员、异常公司、任务记录、系统设置（敏感字段已隐藏）汇总导出为一个多工作表 Excel，供查看、分析和存档。此文件<b>不能用于系统恢复</b>；如需完整恢复系统（含账号、设置、任务记录、附件归档），请使用上方的完整备份 zip。</div>
-    <div class="toolbar">
-      <button class="btn primary" id="btn-export-all">后台生成整系统 Excel</button>
-      <span class="muted small">后台异步生成，不占用页面请求；生成完成后在下方「最近导出文件」下载（任务中心也可查看进度）。</span>
+  <div class="backup-grid-2">
+    <div class="card backup-setting-card">
+      <div class="backup-card-head">
+        <div class="backup-card-title">
+          <h2>自动备份</h2>
+          <p>按自定义天数自动生成完整备份，适合无人值守的日常备份。</p>
+        </div>
+        <span class="pill {{ 'green' if auto_days > 0 else 'gray' }}">{{ '已开启' if auto_days > 0 else '未开启' }}</span>
+      </div>
+      <div class="backup-fields">
+        <div class="backup-field">
+          <label for="auto-days">备份间隔</label>
+          <div class="backup-input-unit">
+            <input type="number" id="auto-days" min="0" max="3650" value="{{ auto_days }}">
+            <span>天</span>
+          </div>
+          <div class="backup-field-hint">填 0 表示关闭自动备份</div>
+        </div>
+        <div class="backup-field">
+          <label for="auto-time">执行时间</label>
+          <input type="time" id="auto-time" value="{{ bk.auto_time or '03:00' }}">
+          <div class="backup-field-hint">到达设定时间后自动执行</div>
+        </div>
+      </div>
+      <div class="backup-card-foot">
+        <button class="btn primary" id="save-auto">保存自动备份</button>
+        <span class="backup-foot-meta">上次自动备份：<b>{{ bk.last_auto_backup_at or '尚未执行' }}</b></span>
+      </div>
     </div>
+
+    <div class="card backup-setting-card">
+      <div class="backup-card-head">
+        <div class="backup-card-title">
+          <h2>备份提醒周期</h2>
+          <p>超过设定天数未备份时，仪表盘会显示提醒条，并在消息通知中提示管理员。</p>
+        </div>
+      </div>
+      <div class="backup-fields">
+        <div class="backup-field">
+          <label for="remind-days">提醒间隔</label>
+          <div class="backup-input-unit">
+            <input type="number" id="remind-days" min="0" max="3650" value="{{ bk.remind_days }}">
+            <span>天</span>
+          </div>
+          <div class="backup-field-hint">填 0 表示关闭提醒</div>
+        </div>
+        <div class="backup-field backup-field-note">
+          <label>当前状态</label>
+          <div class="backup-inline-status"><span class="backup-quick-dot ok"></span>提醒只针对管理员手动备份，不影响自动备份任务。</div>
+        </div>
+      </div>
+      <div class="backup-card-foot">
+        <button class="btn primary" id="save-remind">保存提醒设置</button>
+        <span class="backup-foot-meta">超过周期未备份时会在仪表盘提示</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card webdav-card">
+    <div class="backup-card-head">
+      <div class="backup-card-title">
+        <h2>WebDAV 异地备份</h2>
+        <p>把完整备份包上传到 WebDAV（如 OpenList、Nextcloud、Alist 等）做异地保存；上传失败不影响本地备份。</p>
+      </div>
+      <span class="pill {{ 'green' if bk.webdav_enabled else 'gray' }}">{{ '已启用' if bk.webdav_enabled else '未启用' }}</span>
+    </div>
+    <div class="webdav-toggles">
+      <label class="toggle-card">
+        <input type="checkbox" id="wd-enabled" {% if bk.webdav_enabled %}checked{% endif %}>
+        <span class="toggle-body"><b>启用 WebDAV 备份</b><small>开启后，手动备份和自动备份都会同步上传</small></span>
+      </label>
+      <label class="toggle-card">
+        <input type="checkbox" id="wd-verify" {% if bk.webdav_verify_ssl %}checked{% endif %}>
+        <span class="toggle-body"><b>校验 SSL 证书</b><small>自签名证书或 IP 地址可取消勾选</small></span>
+      </label>
+    </div>
+    <div class="form-grid webdav-form">
+      <div class="form-row webdav-span-2">
+        <label for="wd-url">WebDAV 地址</label>
+        <input type="text" id="wd-url" value="{{ bk.webdav_url or '' }}" placeholder="https://dav.example.com/dav/ 或 Nextcloud 的 remote.php/dav/files/用户名/">
+        <div class="desc">填写完整的 WebDAV 根目录地址，需要以 http:// 或 https:// 开头。</div>
+      </div>
+      <div class="form-row">
+        <label for="wd-dir">远程子目录</label>
+        <input type="text" id="wd-dir" value="{{ bk.webdav_dir or '' }}" placeholder="qiaoan-backups（留空则上传到地址所在目录）">
+        <div class="desc">不存在时会自动尝试创建。</div>
+      </div>
+      <div class="form-row">
+        <label for="wd-user">用户名</label>
+        <input type="text" id="wd-user" value="{{ bk.webdav_username or '' }}" autocomplete="off" placeholder="WebDAV 登录用户名">
+      </div>
+      <div class="form-row">
+        <label for="wd-pass">密码</label>
+        <input type="password" id="wd-pass" value="" placeholder="{% if bk.webdav_password %}已保存，留空表示不修改{% else %}填写 WebDAV 密码{% endif %}" autocomplete="new-password">
+        <div class="desc">{% if bk.webdav_password %}密码已保存，页面不回显；留空保存不会覆盖原密码。{% else %}密码只保存在服务器数据库中，页面不回显。{% endif %}</div>
+      </div>
+    </div>
+    <div class="webdav-actions">
+      <div class="webdav-actions-left">
+        <button class="btn primary" id="save-webdav">保存 WebDAV 设置</button>
+        <button class="btn" id="test-webdav">测试连接</button>
+      </div>
+      <div class="webdav-meta">
+        <span>上次上传：<b>{{ bk.last_webdav_at or '尚未上传' }}</b></span>
+      </div>
+    </div>
+    {% if bk.last_webdav_error %}
+    <div class="backup-alert danger"><b>最近一次上传错误：</b>{{ bk.last_webdav_error }}</div>
+    {% elif not bk.webdav_url %}
+    <div class="backup-alert info">填写并保存 WebDAV 地址和账号后，可先点「测试连接」，再点「立即备份到 WebDAV」验证上传。</div>
+    {% endif %}
+  </div>
+
+  <div class="card backup-export-card">
+    <div class="backup-card-head">
+      <div class="backup-card-title">
+        <h2>导出 Excel 业务数据</h2>
+        <p>把公司、人员、异常名单、任务记录和设置汇总导出为一个多工作表 Excel，适合查看、分析或存档。此文件<b>不能用于系统恢复</b>，完整恢复请使用备份 zip。</p>
+      </div>
+      <button class="btn primary" id="btn-export-all">后台生成整系统 Excel</button>
+    </div>
+    <div class="backup-field-hint backup-export-hint">后台异步生成，不占用页面请求；生成完成后在下方「最近导出文件」下载，任务中心也可查看进度。</div>
     <div id="ex-job" class="mt12"></div>
     <div class="subhead">最近导出文件 <span class="hint" style="font-weight:400">（超过缓存保留天数的旧导出会在定期清理时自动删除）</span></div>
     <div id="ex-list" class="small muted">加载中…</div>
   </div>
 
-  <div class="card">
-    <h2>备份记录 <span class="hint">（保存在服务器 data/backups/ 目录，可点击下载到本地）</span></h2>
+  <div class="card backup-records-card" id="backup-records">
+    <div class="backup-card-head">
+      <div class="backup-card-title">
+        <h2>备份记录</h2>
+        <p>保存在服务器 <code>data/backups/</code> 目录，可下载到本地；已启用 WebDAV 时会显示每份备份的异地备份状态。</p>
+      </div>
+    </div>
     <div class="table-wrap">
-      <table class="data">
-        <thead><tr><th>#</th><th>文件名 / 说明</th><th>类型</th><th>大小</th><th>备注</th><th>时间</th><th>操作人</th><th>操作</th></tr></thead>
+      <table class="data backup-table">
+        <thead><tr><th>#</th><th>文件名 / 说明</th><th>类型</th><th>大小</th><th>备注</th><th>时间</th><th>操作人</th><th>异地备份</th><th>操作</th></tr></thead>
         <tbody id="bk-tb">
           {% for b in backups %}
           <tr>
-            <td>{{ b.id }}</td>
-            <td><b>{{ b.filename }}</b>{% if not b.exists and b.kind != 'import' %} <span class="pill red">文件已丢失</span>{% endif %}</td>
+            <td class="muted">{{ b.id }}</td>
+            <td class="backup-filename-cell">
+              <div class="backup-filename"><b>{{ b.filename }}</b>{% if not b.exists and b.kind != 'import' %} <span class="pill red">文件已丢失</span>{% endif %}</div>
+            </td>
             <td>
               {% if b.kind == 'manual' %}<span class="pill blue">手动</span>
               {% elif b.kind == 'scheduled' %}<span class="pill purple">定时</span>
@@ -58,24 +239,47 @@
               {% else %}<span class="pill gray">{{ b.kind }}</span>{% endif %}
             </td>
             <td>{{ '%.1f KB'|format((b.size or 0) / 1024) }}</td>
-            <td class="wrap">{{ b.note or '' }}</td>
-            <td>{{ b.created_at }}</td>
-            <td>{{ b.created_by or '' }}</td>
-            <td>{% if b.exists and b.kind != 'import' %}<a class="btn small" href="/api/admin/backups/download/{{ b.filename }}">下载</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+            <td class="wrap backup-note-cell">{{ b.note or '—' }}</td>
+            <td class="backup-time-cell">{{ b.created_at }}</td>
+            <td>{{ b.created_by or '—' }}</td>
+            <td>
+              {% if b.webdav_status == 'ok' %}<span class="pill green" title="{{ b.webdav_message or '' }}">已上传</span>
+              {% elif b.webdav_status == 'failed' %}<span class="pill red" title="{{ b.webdav_message or '' }}">上传失败</span>
+              {% else %}<span class="muted">—</span>{% endif %}
+            </td>
+            <td>
+              <div class="backup-row-actions">
+                {% if b.exists and b.kind != 'import' %}<a class="btn small blue" href="/api/admin/backups/download/{{ b.filename }}">下载</a>
+                <button class="btn small" data-wd-upload="{{ b.filename }}">上传 WebDAV</button>{% else %}<span class="muted">—</span>{% endif %}
+              </div>
+            </td>
           </tr>
           {% endfor %}
-          {% if not backups %}<tr><td colspan="8" class="empty">还没有备份记录。建议立即创建一次完整备份。</td></tr>{% endif %}
+          {% if not backups %}<tr><td colspan="9"><div class="backup-empty">
+            <div class="backup-empty-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M9 13h6M12 10v6"/></svg>
+            </div>
+            <div class="backup-empty-title">还没有备份记录</div>
+            <div class="backup-empty-desc">建议先在上方点击「立即备份并下载」或「立即备份到 WebDAV」创建第一份完整备份。</div>
+          </div></td></tr>{% endif %}
         </tbody>
       </table>
     </div>
   </div>
 
-  <div class="card" style="border-color:#f3c4c4;background:#fffafa">
-    <h2 style="color:#b91c1c">从备份文件导入（完整恢复）</h2>
-    <div class="small muted mb8">导入会用备份包里的数据<b>完整覆盖</b>当前系统的数据库（公司、详尽信息、异常名单、任务记录、账号、设置）。导入前系统会自动把当前数据备份一份（类型「导入前自动」），以防误操作。</div>
-    <div class="toolbar">
-      <input type="file" id="imp-file" accept=".zip,application/zip">
-      <label class="inline"><input type="checkbox" id="imp-ack"> 我已知晓会覆盖当前数据</label>
+  <div class="card danger-zone backup-import-card">
+    <div class="backup-card-head">
+      <div class="backup-card-title">
+        <h2>从备份文件导入（完整恢复）</h2>
+        <p>导入会用备份包里的数据<b>完整覆盖</b>当前系统的数据库和附件。导入前系统会自动把当前数据备份一份（类型「导入前自动」），以防误操作。</p>
+      </div>
+    </div>
+    <div class="backup-import-box">
+      <div class="backup-import-file">
+        <label for="imp-file">选择备份 zip 文件</label>
+        <input type="file" id="imp-file" accept=".zip,application/zip">
+      </div>
+      <label class="backup-import-ack"><input type="checkbox" id="imp-ack"> 我已知晓会覆盖当前数据</label>
       <button class="btn danger" id="btn-import">导入并恢复</button>
     </div>
     <div id="imp-result" class="mt12"></div>
@@ -92,7 +296,7 @@
     if (m) {
       var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
       var days = Math.floor((Date.now() - d.getTime()) / 86400000);
-      document.getElementById('last-ago').textContent = days <= 0 ? '（今天）' : '（距今 ' + days + ' 天）';
+      document.getElementById('last-ago').textContent = days <= 0 ? '今天' : ('距今 ' + days + ' 天');
     }
   }
 
@@ -102,6 +306,86 @@
       QA.toast(r.message || '已保存', 'success');
     } catch (e) { QA.toast(e.message, 'error'); }
   };
+
+  document.getElementById('save-auto').onclick = async function () {
+    try {
+      var r = await QA.api('/api/admin/settings/backup', { method: 'POST', body: {
+        auto_backup_days: Number(document.getElementById('auto-days').value) || 0,
+        auto_time: document.getElementById('auto-time').value || '03:00'
+      } });
+      QA.toast(r.message || '自动备份设置已保存', 'success');
+    } catch (e) { QA.toast(e.message, 'error'); }
+  };
+
+  function webdavForm() {
+    return {
+      webdav_enabled: document.getElementById('wd-enabled').checked,
+      webdav_verify_ssl: document.getElementById('wd-verify').checked,
+      webdav_url: document.getElementById('wd-url').value.trim(),
+      webdav_dir: document.getElementById('wd-dir').value.trim(),
+      webdav_username: document.getElementById('wd-user').value.trim(),
+      webdav_password: document.getElementById('wd-pass').value
+    };
+  }
+
+  document.getElementById('save-webdav').onclick = async function () {
+    try {
+      var r = await QA.api('/api/admin/settings/backup', { method: 'POST', body: webdavForm() });
+      QA.toast(r.message || 'WebDAV 设置已保存', 'success');
+      setTimeout(function () { location.reload(); }, 700);
+    } catch (e) { QA.toast(e.message, 'error'); }
+  };
+
+  document.getElementById('test-webdav').onclick = async function () {
+    var btn = this; btn.disabled = true; btn.textContent = '测试中…';
+    try {
+      var r = await QA.api('/api/admin/backup/webdav/test', { method: 'POST', body: webdavForm() });
+      QA.toast(r.message || 'WebDAV 连接成功', 'success', 5000);
+    } catch (e) { QA.toast(e.message || 'WebDAV 连接失败', 'error', 6000); }
+    finally { btn.disabled = false; btn.textContent = '测试连接'; }
+  };
+
+  async function backupToWebdav(btn) {
+    var oldText = btn.innerHTML;
+    btn.disabled = true; btn.textContent = '正在备份并上传…';
+    try {
+      var r = await QA.api('/api/admin/backups/create-webdav', { method: 'POST', body: {
+        note: document.getElementById('bk-note').value.trim()
+      } });
+      QA.toast(r.message || '备份已上传 WebDAV', 'success', 6000);
+      var box = document.getElementById('bk-result');
+      if (box) {
+        box.innerHTML = '<div class="banner success"><span>' + QA.esc(r.message || '备份已上传 WebDAV') + '</span>' +
+          (r.download ? '<a class="btn small blue" href="' + QA.esc(r.download) + '">下载本地备份</a>' : '') + '</div>';
+      }
+      setTimeout(function () { location.reload(); }, 1500);
+    } catch (e) {
+      QA.toast(e.message || '备份或上传失败', 'error', 7000);
+      var d = (e && e.data) || {};
+      var box2 = document.getElementById('bk-result');
+      if (box2 && (d.download || d.filename)) {
+        box2.innerHTML = '<div class="banner danger"><span>' + QA.esc(e.message || '上传失败') + '</span>' +
+          (d.download ? '<a class="btn small" href="' + QA.esc(d.download) + '">下载本地备份</a>' : '') + '</div>';
+      }
+      btn.disabled = false; btn.innerHTML = oldText;
+    }
+  }
+  document.getElementById('btn-backup-webdav').onclick = function () { backupToWebdav(this); };
+
+  document.querySelectorAll('[data-wd-upload]').forEach(function (btn) {
+    btn.onclick = async function () {
+      var name = btn.getAttribute('data-wd-upload');
+      btn.disabled = true; btn.textContent = '上传中…';
+      try {
+        var r = await QA.api('/api/admin/backups/' + encodeURIComponent(name) + '/webdav', { method: 'POST', body: {} });
+        QA.toast(r.message || '已上传 WebDAV', 'success', 4000);
+        setTimeout(function () { location.reload(); }, 800);
+      } catch (e) {
+        QA.toast(e.message || '上传失败', 'error', 6000);
+        btn.disabled = false; btn.textContent = '上传 WebDAV';
+      }
+    };
+  });
 
   document.getElementById('btn-create').onclick = async function () {
     var btn = this; btn.disabled = true; btn.textContent = '正在备份…';

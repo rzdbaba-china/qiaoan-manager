@@ -4,12 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登录 · {{ app_name }}</title>
+<script src="/static/theme.js?v={{ version }}"></script>
 <link rel="stylesheet" href="/static/app.css?v={{ version }}">
 </head>
 <body class="login-body">
+<div class="theme-menu login-theme-menu" id="theme-menu"></div>
 <div class="login-card">
-  <h1>{{ app_short }} · 已售公司信息管理系统</h1>
-  <div class="sub">请使用管理员或客户端账号登录</div>
+  <div class="login-logo" aria-hidden="true">侨</div>
+  <h1>{{ app_short }}</h1>
+  <div class="sub">已售公司信息管理系统 · 请使用管理员或客户端账号登录</div>
   <form id="login-form" autocomplete="off">
     <div class="field"><label>用户名</label><input type="text" id="username" required autofocus></div>
     <div class="field"><label>密码</label><input type="password" id="password" required></div>

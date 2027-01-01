@@ -7,88 +7,129 @@
     <div class="sub">数据来源：河南省四库一平台　｜　{% if readonly %}只读查询：可筛选、查看公司与详尽信息；不可录入、编辑、删除、发起查询任务或导出，除电话外禁止复制{% else %}支持自定义显示列、批量查询、导出{% endif %}</div>
   </div>
 
-  <div class="card" style="padding:12px 14px">
-    <div class="toolbar">
-      <input type="search" id="f-q" placeholder="搜索：名称 / 信用代码 / 电话 / 证书编号 / 备注" style="width:290px">
-      <select id="f-status">
-        <option value="">全部查询状态</option>
-        <option value="ok">正常</option>
-        <option value="partial">部分成功</option>
-        <option value="error">查询失败</option>
-        <option value="pending">待首次查询</option>
-        <option value="notfound">平台未查到</option>
-      </select>
-      <select id="f-alarm">
-        <option value="">全部预警状态</option>
-        <option value="alert">有预警（安许或资质）</option>
-        <option value="safety">安许到期预警</option>
-        <option value="qual">资质到期预警</option>
-        <option value="urgent">紧急（≤7天或已过期）</option>
-        <option value="expired">已过期</option>
-        <option value="qual_expired">资质已过期</option>
-        <option value="safety_expired">安许已过期</option>
-        <option value="no_qual">无资质</option>
-        <option value="no_safety">无安许</option>
-        <option value="insufficient">注册人员不足</option>
-      </select>
-      <select id="f-vip">
-        <option value="">全部客户</option>
-        <option value="1">仅 VIP 客户组</option>
-      </select>
-      <input type="text" id="f-group" placeholder="客户分组" style="width:110px">
-      <input type="text" id="f-owner" placeholder="负责人" style="width:100px">
-      <label class="inline"><input type="number" id="f-stale" min="0" style="width:70px" placeholder="30"> 天未更新</label>
-      <label class="inline"><input type="checkbox" id="f-missing"> 仅信息空缺</label>
-      <label class="inline">每页显示
+  <div class="card filter-card">
+    <div class="filter-grid">
+      <div class="filter-item filter-item-wide">
+        <label for="f-q">关键词</label>
+        <input type="search" id="f-q" placeholder="名称 / 信用代码 / 电话 / 证书编号 / 备注">
+      </div>
+      <div class="filter-item">
+        <label for="f-status">查询状态</label>
+        <select id="f-status">
+          <option value="">全部查询状态</option>
+          <option value="ok">正常</option>
+          <option value="partial">部分成功</option>
+          <option value="error">查询失败</option>
+          <option value="pending">待首次查询</option>
+          <option value="notfound">平台未查到</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label for="f-alarm">预警状态</label>
+        <select id="f-alarm">
+          <option value="">全部预警状态</option>
+          <option value="alert">有预警（安许或资质）</option>
+          <option value="safety">安许到期预警</option>
+          <option value="qual">资质到期预警</option>
+          <option value="urgent">紧急（≤7天或已过期）</option>
+          <option value="expired">已过期</option>
+          <option value="qual_expired">资质已过期</option>
+          <option value="safety_expired">安许已过期</option>
+          <option value="no_qual">无资质</option>
+          <option value="no_safety">无安许</option>
+          <option value="insufficient">注册人员不足</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label for="f-vip">客户类型</label>
+        <select id="f-vip">
+          <option value="">全部客户</option>
+          <option value="1">仅 VIP 客户组</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label for="f-group">客户分组</label>
+        <input type="text" id="f-group" placeholder="如：VIP 客户组">
+      </div>
+      <div class="filter-item">
+        <label for="f-owner">负责人</label>
+        <input type="text" id="f-owner" placeholder="负责人姓名">
+      </div>
+      <div class="filter-item">
+        <label for="f-stale">超期未更新</label>
+        <div class="input-suffix"><input type="number" id="f-stale" min="0" placeholder="30"><span>天</span></div>
+      </div>
+      <div class="filter-item">
+        <label for="f-pagesize">每页显示</label>
         <select id="f-pagesize" title="公司信息列表每页显示条数（全局记住选择）">
-          <option value="50">50</option>
-          <option value="100">100</option>
-          <option value="200">200</option>
+          <option value="50">50 条</option>
+          <option value="100">100 条</option>
+          <option value="200">200 条</option>
           <option value="all">全部</option>
         </select>
-      </label>
-      <select id="f-sort">
-        <option value="">默认排序</option>
-        <option value="name">按公司名称</option>
-        <option value="safety">按安许到期</option>
-        <option value="qual">按资质到期</option>
-        <option value="fetched_at">按查询时间</option>
-      </select>
+      </div>
+      <div class="filter-item">
+        <label for="f-sort">排序方式</label>
+        <select id="f-sort">
+          <option value="">默认排序</option>
+          <option value="name">按公司名称</option>
+          <option value="safety">按安许到期</option>
+          <option value="qual">按资质到期</option>
+          <option value="fetched_at">按查询时间</option>
+        </select>
+      </div>
+    </div>
+    <div class="filter-bottom">
+      <label class="inline check-inline"><input type="checkbox" id="f-missing"> 仅看信息空缺的公司</label>
       <button class="btn primary" id="btn-search">查询</button>
       <button class="btn" id="btn-reset">重置</button>
     </div>
-    <div class="toolbar mt12">
-      {% if not readonly %}
-      <button class="btn blue" id="btn-add">＋ 录入信用代码</button>
+  </div>
+
+  <div class="card action-card">
+    {% if not readonly %}
+    <div class="action-row">
+      <span class="action-label">数据操作</span>
+      <button class="btn primary" id="btn-add">＋ 录入信用代码</button>
       <button class="btn" id="btn-account-import" title="批量导入政务网账号/密码、三类人员延期账号/密码">批量导入账号</button>
-      <span class="sep"></span>
+      <button class="btn blue" id="btn-detail-sel" title="勾选一家或多家公司，批量获取详尽信息（注册/三类/特种/技术工人并输出表格）">获取详尽信息（批量）</button>
+      <button class="btn" id="btn-columns">显示列设置</button>
+    </div>
+    <div class="action-row">
+      <span class="action-label">查询任务</span>
       <button class="btn" id="btn-refresh-sel">查询选中</button>
       <button class="btn" id="btn-refresh-all">查询全部</button>
       <button class="btn" id="btn-refresh-stale">查询超期未更新</button>
       <button class="btn" id="btn-refresh-missing">查询信息空缺</button>
       <button class="btn" id="btn-refresh-failed">重试失败</button>
       <button class="btn" id="btn-refresh-vip" title="立即把 VIP 客户组的全部公司查询一遍（VIP 客户组每天也会按设置自动更新四库信息）">查询VIP客户组</button>
-      <span class="sep"></span>
       <button class="btn" id="btn-phone-sel">批量查电话</button>
-      <span class="sep"></span>
+    </div>
+    <div class="action-row">
+      <span class="action-label">导出导航</span>
       <button class="btn" id="btn-export-xlsx">导出 Excel</button>
       <button class="btn" id="btn-export-csv">导出 CSV</button>
       <span class="sep"></span>
-      {% else %}
+      <a class="btn ghost" href="/admin/alerts">到期预警 →</a>
+      <a class="btn ghost" href="/admin/jobs">任务中心 →</a>
+    </div>
+    {% else %}
+    <div class="action-row">
       <span class="pill blue">只读查询</span>
       <span class="small muted">客户端可查询、查看并批量获取/重新获取公司详尽信息；录入、编辑、删除、其他查询任务、导出等操作仅管理端可用。</span>
-      <span class="sep"></span>
-      {% endif %}
+    </div>
+    <div class="action-row">
+      <span class="action-label">数据视图</span>
       <button class="btn blue" id="btn-detail-sel" title="勾选一家或多家公司，批量获取详尽信息（注册/三类/特种/技术工人并输出表格）">获取详尽信息（批量）</button>
       <button class="btn" id="btn-columns">显示列设置</button>
       <span class="sep"></span>
       <a class="btn ghost" href="/admin/alerts">到期预警 →</a>
-      {% if not readonly %}<a class="btn ghost" href="/admin/jobs">任务中心 →</a>{% endif %}
     </div>
+    {% endif %}
   </div>
 
   {% if not readonly %}
-  <div id="job-bar" class="card" style="display:none;padding:12px 14px;border-color:#bcd3f0;background:#f7faff">
+  <div id="job-bar" class="card" style="display:none;padding:12px 14px;border-color:var(--line);background:var(--card-2)">
     <div id="job-progress"></div>
     <div class="toolbar mt8" id="job-actions">
       <button class="btn small" data-jact="pause">暂停</button>

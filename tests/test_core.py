@@ -294,6 +294,7 @@ class CoreTests(unittest.TestCase):
         self.assertIn("/api/admin/settings/{section}", paths(system))
         self.assertIn("/api/admin/users", paths(system))
         self.assertIn("/api/admin/backups/create", paths(system))
+        self.assertIn("/api/admin/backups/create-webdav", paths(system))
         self.assertIn("/api/admin/phone/status", paths(system))
         self.assertIn("/api/admin/person-alerts", paths(features))
 
@@ -303,6 +304,172 @@ class CoreTests(unittest.TestCase):
         js_path = Path(config.APP_DIR / "static" / "admin-companies.js")
         self.assertTrue(js_path.exists())
         self.assertGreater(len(js_path.read_text(encoding="utf-8")), 10000)
+
+
+    def test_07_detail_captcha_rate_limit_fails_fast_and_preserves_data(self):
+        import time
+        from unittest import mock
+        vendor = str(config.VENDOR_DIR)
+        if vendor not in sys.path:
+            sys.path.insert(0, vendor)
+        import hnjz_company
+        import hnjz_company.client as client_mod
+
+        # 1) 验证码接口 429：只请求一次后快速失败，冷却期内后续调用不再发请求
+        client_mod._captcha_block_until = 0.0
+        calls = []
+
+        class Resp:
+            def __init__(self, status_code=200, content=b"ok", payload=None):
+                self.status_code = status_code
+                self.content = content
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        def fake_get(url, **kwargs):
+            calls.append(url)
+            if url.endswith("/company/toYzm"):
+                return Resp()
+            if "captchaImage1" in url:
+                return Resp(429, b"")
+            return Resp(payload={"code": 0})
+
+        c = client_mod.HnClient(interval=0, timeout=1, ocr_retries=8)
+        c.session.get = fake_get
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(client_mod.RateLimitError):
+                c._refresh_token()
+            self.assertLess(time.monotonic() - t0, 2.0)
+            self.assertEqual(sum(1 for u in calls if "captchaImage1" in u), 1)
+            before = len(calls)
+            with self.assertRaises(client_mod.RateLimitError):
+                client_mod.HnClient(interval=0, timeout=1)._refresh_token()
+            self.assertEqual(len(calls), before)
+        finally:
+            client_mod._captcha_block_until = 0.0
+
+        # 2) 核心栏目失败必须抛出，不能返回 ok=True + 空人员/空资质
+        c2 = client_mod.HnClient(interval=0, timeout=1)
+        c2._get_html = lambda *a, **k: "<html><body></body></html>"
+        c2._fetch_list = mock.Mock(side_effect=client_mod.RateLimitError("验证码接口被限流"))
+        with self.assertRaises(client_mod.RateLimitError):
+            c2.get_company("91000000000000004V", corpname="测试公司四")
+
+        # 3) 抓取失败时 fetch_detail 不覆盖已有的详尽信息和人员数据
+        code = "91000000000000004V"
+        companies.add_companies([code], username="tester")
+        comp = companies.get_company_by_code(code)
+        cid = comp["id"]
+        old_detail = json.dumps({"marker": "old-detail"}, ensure_ascii=False)
+        with db.get_db() as conn:
+            conn.execute("INSERT OR REPLACE INTO company_details(company_id, fetched_at, data_json) VALUES(?,?,?)",
+                         (cid, "2026-12-30 10:00:00", old_detail))
+            conn.execute(
+                "INSERT INTO company_persons(company_id, kind, seq, name, cert_no, valid_until, extra_json) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (cid, "three_types", 1, "旧人员", "OLD-CERT", "2099-01-01", "{}"))
+        from app.services import detail
+        with mock.patch.object(hnjz_company, "get_company",
+                               side_effect=hnjz_company.RateLimitError("抓取企业资质失败：验证码接口被限流")):
+            res = detail.fetch_detail(cid)
+        self.assertFalse(res.get("ok"))
+        with db.get_db() as conn:
+            det = conn.execute("SELECT data_json FROM company_details WHERE company_id=?", (cid,)).fetchone()
+            persons = conn.execute("SELECT name FROM company_persons WHERE company_id=?", (cid,)).fetchall()
+        self.assertEqual(det["data_json"], old_detail)
+        self.assertEqual([p["name"] for p in persons], ["旧人员"])
+
+
+    def test_08_webdav_backup_and_auto_days(self):
+        import datetime as _dt
+        from unittest import mock
+        from app import db
+        from app.services import backup as bk
+        from app.services import scheduler
+
+        old_settings = db.get_settings()
+
+        class Resp:
+            def __init__(self, code):
+                self.status_code = code
+
+        res = bk.create_backup(kind="manual", username="tester", note="webdav-test")
+        filename = res["filename"]
+        conf = {"backup": {
+            "webdav_enabled": True, "webdav_url": "https://dav.example.com/dav/",
+            "webdav_username": "davuser", "webdav_password": "davpass",
+            "webdav_dir": "qiaoan-backups", "webdav_verify_ssl": False,
+        }}
+        mkcol_urls, put_urls = [], []
+
+        def fake_request(method, url, **kw):
+            if method == "PROPFIND":
+                return Resp(207)
+            if method == "MKCOL":
+                mkcol_urls.append(url)
+                return Resp(201 if url.endswith("/qiaoan-backups") else 405)
+            return Resp(200)
+
+        def fake_put(url, data=None, **kw):
+            put_urls.append(url)
+            self.assertEqual(kw.get("auth"), ("davuser", "davpass"))
+            self.assertFalse(kw.get("verify"))
+            return Resp(201)
+
+        try:
+            with mock.patch.object(bk.requests, "request", side_effect=fake_request), \
+                    mock.patch.object(bk.requests, "put", side_effect=fake_put):
+                t = bk.test_webdav(conf)
+                self.assertTrue(t["ok"], t)
+                self.assertTrue(mkcol_urls and mkcol_urls[-1].endswith("/dav/qiaoan-backups"))
+                up = bk.upload_backup_to_webdav(filename, settings=conf)
+                self.assertTrue(up["ok"], up)
+                self.assertTrue(put_urls and put_urls[-1].endswith("/dav/qiaoan-backups/" + filename))
+            row = [x for x in bk.list_backups() if x["filename"] == filename][0]
+            self.assertEqual(row["webdav_status"], "ok")
+
+            # 立即备份到 WebDAV：不需要先开启自动上传开关；未配置地址时直接提示
+            cur = db.get_settings()
+            cur["backup"].update({k: v for k, v in conf["backup"].items() if k != "webdav_enabled"})
+            cur["backup"]["webdav_enabled"] = False
+            db.save_settings(cur)
+            with mock.patch.object(bk.requests, "request", side_effect=fake_request), \
+                    mock.patch.object(bk.requests, "put", side_effect=fake_put):
+                now_res = bk.backup_now_to_webdav(username="tester", note="立即上传")
+            self.assertTrue(now_res["ok"], now_res)
+            self.assertTrue(now_res["filename"].startswith("qiaoan-backup-"))
+            self.assertEqual(now_res["download"], "/api/admin/backups/download/" + now_res["filename"])
+            row_now = [x for x in bk.list_backups() if x["filename"] == now_res["filename"]][0]
+            self.assertEqual(row_now["webdav_status"], "ok")
+            cur = db.get_settings()
+            cur["backup"]["webdav_url"] = ""
+            db.save_settings(cur)
+            no_url = bk.backup_now_to_webdav(username="tester")
+            self.assertFalse(no_url["ok"])
+            self.assertIn("WebDAV", no_url["message"])
+
+            # 自动备份：每隔 N 天到点生成一份；1 小时内不重复执行
+            cur = db.get_settings()
+            bc = dict(cur.get("backup") or {})
+            bc.update({"auto_backup_days": 1, "auto_time": "00:00", "webdav_enabled": False,
+                       "last_backup_at": "2020-01-01 00:00:00"})
+            cur["backup"] = bc
+            db.save_settings(cur)
+            db.kv_set("sched_last_auto_backup", "")
+            db.kv_set("sched_last_auto_backup_try", "")
+            now = _dt.datetime.now()
+            r1 = scheduler._maybe_auto_backup(now, db.get_settings())
+            self.assertTrue(r1 and r1.get("ok"), r1)
+            self.assertTrue(r1["filename"].startswith("qiaoan-backup-"))
+            r2 = scheduler._maybe_auto_backup(now + _dt.timedelta(minutes=1), db.get_settings())
+            self.assertIsNone(r2)
+        finally:
+            db.save_settings(old_settings)
+            db.kv_set("sched_last_auto_backup", "")
+            db.kv_set("sched_last_auto_backup_try", "")
 
 
 if __name__ == "__main__":

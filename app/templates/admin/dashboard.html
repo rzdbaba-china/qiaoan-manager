@@ -14,8 +14,30 @@
   </div>
   {% endif %}
 
+  <div class="section-title">数据概览 <span class="hint">点击卡片快速查看对应公司</span></div>
+  <div class="stat-grid">
+    <a class="stat blue" href="/admin/companies"><div class="num">{{ stats.total }}</div><div class="lbl">已售公司总数</div></a>
+    <a class="stat green" href="/admin/companies?status=ok"><div class="num">{{ stats.ok }}</div><div class="lbl">信息正常</div></a>
+    <a class="stat amber" href="/admin/alerts"><div class="num">{{ stats.safety_alert }}</div><div class="lbl">安许到期预警</div></a>
+    <a class="stat orange" href="/admin/alerts"><div class="num">{{ stats.qual_alert }}</div><div class="lbl">资质到期预警</div></a>
+    <a class="stat red" href="/admin/companies?alarm=urgent"><div class="num">{{ stats.safety_expired + stats.qual_expired }}</div><div class="lbl">已过期（条次）</div></a>
+    <a class="stat red" href="/admin/companies?alarm=any"><div class="num">{{ stats.insufficient }}</div><div class="lbl">人员不足</div></a>
+    <a class="stat amber" href="/admin/companies?missing=1"><div class="num">{{ stats.missing_info }}</div><div class="lbl">信息空缺</div></a>
+    <a class="stat red" href="/admin/companies?status=error"><div class="num">{{ stats.error }}</div><div class="lbl">查询失败</div></a>
+    <a class="stat" href="/admin/companies?status=pending"><div class="num">{{ stats.pending }}</div><div class="lbl">待首次查询</div></a>
+    <a class="stat" href="/admin/companies?stale_days=30"><div class="num">{{ stats.stale_30 }}</div><div class="lbl">超 30 天未更新</div></a>
+    <a class="stat" href="/admin/companies?alarm=any"><div class="num">{{ stats.no_phone }}</div><div class="lbl">暂无电话</div></a>
+    <a class="stat purple" href="/admin/anomalies?only_hits=1" title="异常名单共命中 {{ anomaly_stats.hits }} 条"><div class="num">{{ anomaly_stats.new_hits }}</div><div class="lbl">异常名单新命中</div></a>
+    <a class="stat purple" href="/admin/companies?vip=1"><div class="num">{{ stats.vip_total }}</div><div class="lbl">VIP 客户组</div></a>
+    <a class="stat red" href="/admin/person-alerts?vip=1&status=expired"><div class="num">{{ vip_persons.stats.vip_expired if vip_persons else 0 }}</div><div class="lbl">VIP 人员证书已过期</div></a>
+    <a class="stat amber" href="/admin/person-alerts?vip=1&status=warning"><div class="num">{{ vip_persons.stats.vip_d180 if vip_persons else 0 }}</div><div class="lbl">VIP 证书 180 天内到期</div></a>
+    {% if not readonly %}
+    <a class="stat red" href="/admin/abnormal"><div class="num">{{ stats.abnormal }}</div><div class="lbl">异常公司待处理</div></a>
+    {% endif %}
+  </div>
+
   {% if vip_info and vip_info.vip_total %}
-  <div class="card" id="vip-alerts" style="border:1px solid #d8c7f7;background:#fbf9ff">
+  <div class="card vip-card" id="vip-alerts">
     <h2>VIP 客户组提醒
       <span class="hint">（共 {{ vip_info.vip_total }} 家 VIP 客户；每天 {% if settings.vip.auto_daily %}{{ settings.vip.daily_time }} 自动更新四库信息{% else %}自动更新已关闭{% endif %}）</span>
     </h2>
@@ -102,27 +124,6 @@
     {% endif %}
   </div>
   {% endif %}
-
-  <div class="stat-grid">
-    <a class="stat blue" href="/admin/companies"><div class="num">{{ stats.total }}</div><div class="lbl">已售公司总数</div></a>
-    <a class="stat green" href="/admin/companies?status=ok"><div class="num">{{ stats.ok }}</div><div class="lbl">信息正常</div></a>
-    <a class="stat amber" href="/admin/alerts"><div class="num">{{ stats.safety_alert }}</div><div class="lbl">安许到期预警</div></a>
-    <a class="stat orange" href="/admin/alerts"><div class="num">{{ stats.qual_alert }}</div><div class="lbl">资质到期预警</div></a>
-    <a class="stat red" href="/admin/companies?alarm=urgent"><div class="num">{{ stats.safety_expired + stats.qual_expired }}</div><div class="lbl">已过期（条次）</div></a>
-    <a class="stat red" href="/admin/companies?alarm=any"><div class="num">{{ stats.insufficient }}</div><div class="lbl">人员不足</div></a>
-    <a class="stat amber" href="/admin/companies?missing=1"><div class="num">{{ stats.missing_info }}</div><div class="lbl">信息空缺</div></a>
-    <a class="stat red" href="/admin/companies?status=error"><div class="num">{{ stats.error }}</div><div class="lbl">查询失败</div></a>
-    <a class="stat" href="/admin/companies?status=pending"><div class="num">{{ stats.pending }}</div><div class="lbl">待首次查询</div></a>
-    <a class="stat" href="/admin/companies?stale_days=30"><div class="num">{{ stats.stale_30 }}</div><div class="lbl">超 30 天未更新</div></a>
-    <a class="stat" href="/admin/companies?alarm=any"><div class="num">{{ stats.no_phone }}</div><div class="lbl">暂无电话</div></a>
-    <a class="stat purple" href="/admin/anomalies?only_hits=1"><div class="num">{{ anomaly_stats.new_hits }}</div><div class="lbl">异常名单新命中（共 {{ anomaly_stats.hits }}）</div></a>
-    <a class="stat purple" href="/admin/companies?vip=1"><div class="num">{{ stats.vip_total }}</div><div class="lbl">VIP 客户组</div></a>
-    <a class="stat red" href="/admin/person-alerts?vip=1&status=expired"><div class="num">{{ vip_persons.stats.vip_expired if vip_persons else 0 }}</div><div class="lbl">VIP 人员证书已过期</div></a>
-    <a class="stat amber" href="/admin/person-alerts?vip=1&status=warning"><div class="num">{{ vip_persons.stats.vip_d180 if vip_persons else 0 }}</div><div class="lbl">VIP 人员证书 180 天内到期</div></a>
-    {% if not readonly %}
-    <a class="stat red" href="/admin/abnormal"><div class="num">{{ stats.abnormal }}</div><div class="lbl">异常公司（待人工处理）</div></a>
-    {% endif %}
-  </div>
 
   <div class="grid-2">
     <div class="card">

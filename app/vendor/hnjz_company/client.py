@@ -51,6 +51,35 @@ class RateLimitError(HnError):
     """触发站点限流（429）。"""
 
 
+# 验证码接口被限流后进入全进程冷却，避免同一任务/后续任务继续请求已被限流的接口。
+# 站点按 IP 限流，冷却期内直接快速失败并提示等待，比连续重试更不容易延长封禁时间。
+_CAPTCHA_COOLDOWN_SECONDS = float(os.getenv("HN_CAPTCHA_COOLDOWN", "60") or 60)
+_captcha_block_until = 0.0
+_captcha_block_lock = threading.Lock()
+
+
+def _captcha_cooldown_remaining() -> float:
+    with _captcha_block_lock:
+        return max(0.0, _captcha_block_until - time.monotonic())
+
+
+def _block_captcha_endpoint() -> float:
+    """记录验证码接口限流冷却，返回需要等待的秒数。"""
+    global _captcha_block_until
+    with _captcha_block_lock:
+        until = time.monotonic() + _CAPTCHA_COOLDOWN_SECONDS
+        if until > _captcha_block_until:
+            _captcha_block_until = until
+        return max(1.0, _captcha_block_until - time.monotonic())
+
+
+def _captcha_rate_limit_message() -> str:
+    remain = _captcha_cooldown_remaining()
+    if remain > 0:
+        return f"验证码接口被限流，请约 {int(remain + 0.999)} 秒后再试"
+    return "验证码接口被限流，请稍后再试"
+
+
 # ---------------------------------------------------------------------------
 # 工具函数
 # ---------------------------------------------------------------------------
@@ -355,6 +384,7 @@ class HnClient:
             }
         )
         self._ocr = None
+        self._ocr_fn = None  # 可选外部识别函数（主程序传入远程 OCR + 本地兜底），不传则只用本地 ddddocr
         self._token_ready = False
         self._lock = threading.RLock()
         self._last_ts = 0.0
@@ -385,6 +415,15 @@ class HnClient:
         self._last_ts = time.monotonic()
 
     def _recognize(self, img: bytes) -> str:
+        fn = getattr(self, "_ocr_fn", None)
+        if callable(fn):
+            try:
+                text = fn(img)
+                text = re.sub(r"[^0-9a-zA-Z]", "", text or "")
+                if text:
+                    return text
+            except Exception as exc:  # noqa: BLE001
+                log.warning("外部验证码 OCR 异常，回退本地识别: %s", exc)
         if self._ocr is None:
             import ddddocr  # 延迟加载，避免启动时耗时
 
@@ -397,17 +436,26 @@ class HnClient:
         return re.sub(r"[^0-9a-zA-Z]", "", text or "")
 
     def _refresh_token(self) -> None:
-        """重新走一遍验证码流程，拿到可用的会话令牌。"""
+        """重新走一遍验证码流程，拿到可用的会话令牌。
+
+        验证码接口返回 429 时直接快速失败并进入短时冷却，不再连续重试轰炸已被限流的接口。
+        """
+        remain = _captcha_cooldown_remaining()
+        if remain > 0:
+            raise RateLimitError(_captcha_rate_limit_message())
         last_err = ""
         for attempt in range(1, self.ocr_retries + 1):
             self._check_cancel()
             self._throttle()
             try:
-                self.session.get(
+                page = self.session.get(
                     BASE_URL + "/company/toYzm",
                     timeout=self.timeout,
                     headers={"Referer": BASE_URL + "/"},
                 )
+                if page.status_code == 429:
+                    _block_captcha_endpoint()
+                    raise RateLimitError(_captcha_rate_limit_message())
             except requests.RequestException as exc:
                 last_err = f"打开验证码页失败: {exc}"
                 self._sleep(1.5)
@@ -426,9 +474,8 @@ class HnClient:
                 continue
 
             if cap.status_code == 429:
-                last_err = "验证码接口被限流"
-                self._sleep(2 * attempt)
-                continue
+                _block_captcha_endpoint()
+                raise RateLimitError(_captcha_rate_limit_message())
             if cap.status_code != 200 or not cap.content:
                 last_err = f"验证码图片 HTTP {cap.status_code}"
                 continue
@@ -449,7 +496,12 @@ class HnClient:
                         "Referer": BASE_URL + "/company/toYzm",
                     },
                 )
+                if r.status_code == 429:
+                    _block_captcha_endpoint()
+                    raise RateLimitError(_captcha_rate_limit_message())
                 payload = r.json()
+            except RateLimitError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 last_err = f"提交验证码失败: {exc}"
                 continue
@@ -665,13 +717,35 @@ class HnClient:
             errors: dict[str, str] = {}
             raw_data: dict[str, Any] = {}
 
+            def _as_section_error(label: str, exc: Exception) -> Exception:
+                """保留错误类型，同时标明是哪个栏目失败。"""
+                msg = f"抓取{label}失败：{exc}"
+                if isinstance(exc, HnError):
+                    return type(exc)(msg)
+                return HnError(msg)
+
             def safe(name: str, fn: Callable[[], Any], default: Any) -> Any:
+                """非核心栏目：普通异常降级为空并记入 warnings；验证码/限流异常必须终止，避免继续加重限流。"""
                 try:
                     return fn()
+                except (CaptchaError, RateLimitError) as exc:
+                    log.warning("抓取 %s 失败（验证码/限流，终止本次获取）: %s", name, exc)
+                    raise _as_section_error(name, exc) from exc
                 except Exception as exc:  # noqa: BLE001
                     log.warning("抓取 %s 失败: %s", name, exc)
                     errors[name] = str(exc)
                     return default
+
+            def core(name: str, label: str, fn: Callable[[], Any]) -> Any:
+                """核心栏目：不允许静默降级为空列表，否则会把已有正确的人员/资质数据覆盖成空。"""
+                try:
+                    return fn()
+                except (CaptchaError, RateLimitError) as exc:
+                    log.warning("抓取 %s 失败（验证码/限流，终止本次获取）: %s", name, exc)
+                    raise _as_section_error(label, exc) from exc
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("抓取 %s 失败（核心栏目，终止本次获取）: %s", name, exc)
+                    raise _as_section_error(label, exc) from exc
 
             # 2) 企业资质资格 + 证书办结档案
             qual_pre = pre.get("qual_rows")
@@ -683,14 +757,14 @@ class HnClient:
                     qual_total = len(qual_rows)
                 raw_data["qualifications"] = qual_rows
             else:
-                qual_rows, qual_total = safe(
+                qual_rows, qual_total = core(
                     "qualifications",
+                    "企业资质",
                     lambda: self._fetch_list(
                         "/companyTab/compQualificationList",
                         data={"corpcode": corpcode, "corpname": corpname},
                         page_size=200,
                     ),
-                    ([], 0),
                 )
                 raw_data["qualifications"] = qual_rows
 
@@ -761,60 +835,60 @@ class HnClient:
             raw_data["performance"] = perf_rows
 
             # 4) 人员：注册人员 / 职称人员 / 三类人员 / 特种工人 / 技术工人
-            reg_rows, _ = safe(
+            reg_rows, _ = core(
                 "registered_personnel",
+                "注册人员",
                 lambda: self._fetch_list(
                     "/companyTab/registerPersonList",
                     data={"corpcode": corpcode, "corpname": corpname, "specialtytypnum": ""},
                     # 注意：该接口 pageSize 过大（≥100）会被站点 WAF 直接返回 429，实测 10 稳定
                     page_size=10,
                 ),
-                ([], 0),
             )
-            title_rows, _ = safe(
+            title_rows, _ = core(
                 "title_personnel",
+                "职称人员",
                 lambda: self._fetch_list(
                     "/companyTab/zyjsryPersonListPlus",
                     data={"corpCode": corpcode, "personName": "", "idCard": ""},
                     page_size=100,
                 ),
-                ([], 0),
             )
-            three_rows_0, three_total_0 = safe(
+            three_rows_0, three_total_0 = core(
                 "three_types",
+                "三类人员（住建厅）",
                 lambda: self._fetch_list(
                     "/companyTab/threePersonListPlus",
                     data={"szqyxydm": corpcode, "szqy": corpname, "xm": "", "zsbh": "", "dataType": "0"},
                     page_size=100,
                 ),
-                ([], 0),
             )
-            three_rows_1, three_total_1 = safe(
+            three_rows_1, three_total_1 = core(
                 "three_types_other_dept",
+                "三类人员（其他部门）",
                 lambda: self._fetch_list(
                     "/companyTab/threePersonListPlus",
                     data={"szqyxydm": corpcode, "szqy": corpname, "xm": "", "zsbh": "", "dataType": "1"},
                     page_size=100,
                 ),
-                ([], 0),
             )
-            tz_rows, _ = safe(
+            tz_rows, _ = core(
                 "special_workers",
+                "特种工人",
                 lambda: self._fetch_list(
                     "/companyTab/tzgrPersonListPlus",
                     data={"corpCode": corpcode, "szqy": corpname, "xm": "", "zsbh": ""},
                     page_size=100,
                 ),
-                ([], 0),
             )
-            js_rows, _ = safe(
+            js_rows, _ = core(
                 "technical_workers",
+                "技术工人",
                 lambda: self._fetch_list(
                     "/companyTab/jsgrPersonListPlus",
                     data={"corpCode": corpcode, "personName": "", "certNum": ""},
                     page_size=100,
                 ),
-                ([], 0),
             )
             raw_data["registered_personnel"] = reg_rows
             raw_data["title_personnel"] = title_rows

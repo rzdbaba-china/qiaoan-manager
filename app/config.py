@@ -20,7 +20,7 @@ for _d in (BACKUP_DIR, EXPORT_DIR, CREDIT_PHONE_DIR, LOG_DIR):
 
 APP_NAME = "侨安已售公司信息管理系统"
 APP_SHORT = "侨安管理系统"
-VERSION = "2.2.9"
+VERSION = "2.4.4"
 
 HN_BASE = "https://hngcjs.hnjs.henan.gov.cn"
 HN_UA = (

@@ -389,6 +389,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "remind_days": 7,               # 每隔 N 天提醒手动备份（0=不提醒）
         "last_backup_at": "",
         "last_reminder_at": "",
+        "auto_backup_days": 0,          # 每隔 N 天自动备份一次（0=关闭）
+        "auto_time": "03:00",           # 自动备份执行时间 HH:MM
+        "last_auto_backup_at": "",
+        "webdav_enabled": False,        # 备份同时上传到 WebDAV（异地备份）
+        "webdav_url": "",               # WebDAV 目录地址，如 https://dav.example.com/dav/
+        "webdav_username": "",
+        "webdav_password": "",
+        "webdav_dir": "qiaoan-backups",  # WebDAV 下的子目录（留空则直接上传到地址目录）
+        "webdav_verify_ssl": True,
+        "last_webdav_at": "",
+        "last_webdav_error": "",
     },
     "phone": {
         # 天眼查/企查查查电话模块配置（对应 credit_phone config.json）
@@ -507,10 +518,22 @@ def _migrate_v3(conn) -> None:
             conn.execute(f"ALTER TABLE anomaly_hits ADD COLUMN {name} {ddl}")
 
 
+def _migrate_v4(conn) -> None:
+    """备份记录增加 WebDAV 上传状态。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(backup_logs)").fetchall()}
+    for name, ddl in (
+        ("webdav_status", "TEXT DEFAULT ''"),
+        ("webdav_message", "TEXT DEFAULT ''"),
+    ):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE backup_logs ADD COLUMN {name} {ddl}")
+
+
 MIGRATIONS = [
     (1, "baseline_company_columns", _migrate),
     (2, "company_owner_group_accounts", _migrate_v2),
     (3, "anomaly_hit_disposition", _migrate_v3),
+    (4, "backup_webdav_status", _migrate_v4),
 ]
 
 

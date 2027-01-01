@@ -4,6 +4,273 @@
 
 ---
 
+## 2027-01-01 2.4.4：修复深色主题下预警统计卡选中态变白底 + 全局硬编码浅色排查
+
+### 现象 / 问题
+- 夜间模式（深色）打开「到期预警」页，点击选中「资质预警」统计卡后，整张卡片变成浅白底（`#f0f7ff`），橙色数字与浅灰标签对比度很差，几乎看不清。
+- 同类筛选统计卡还存在于「人员证书预警」「异常人员名单」两页，同样在选中后变白底。
+- 需要顺带排查其他主题/页面是否还存在类似「深色主题下写死浅色背景/浅色文字」的对比度隐患。
+
+### 原因
+- `alerts.html` / `anomalies.html` / `person_alerts.html` 模板头部的 `<style>` 写死了 `#xxx-stats .stat.active { background:#f0f7ff; box-shadow:0 0 0 2px rgba(49,110,168,.18); }`。模板内联样式在 `app.css` 之后加载，且选择器优先级与主题覆盖相同，导致深色/墨金/暖纸等主题下选中卡片仍被强制为浅白底。
+- `app.css` 中 `.stat.purple .num { color:#6d28d9; }` 写死深紫，深色主题下对比度偏低。
+- `abnormal.html` / `companies.html` 的任务进度条 `#job-bar` 内联写死了浅蓝底色与边框（此前靠 `!important` 覆盖，存在隐患）。
+
+### 方案与改动
+- `app/templates/admin/alerts.html`、`anomalies.html`、`person_alerts.html`：把 `.stat.active` 的内联硬编码浅色背景/蓝色阴影改为主题变量 `var(--primary-soft)` / `var(--primary)`，彻底消除模板与主题层冲突。
+- `app/templates/admin/abnormal.html`、`companies.html`：`#job-bar` 内联颜色改为 `var(--line)` / `var(--card-2)`。
+- `app/static/app.css` 末尾追加 2.4.4 修复层（`html[data-theme]` 前缀提高优先级）：
+  - 预警/异常/人员证书三页选中统计卡改为「主题主色浅底 → 卡片底色」渐变 + 鎏金描边 + 主题色内描边与金色柔光外环，选中态标签改用 `var(--text-strong)` 加粗，深色/墨金/暖纸/清爽各主题下数字与标签都清晰可读。
+  - 补齐 `.stat.purple .num` 使用 `var(--pill-purple-fg)`，深色主题下紫色数字对比度正常。
+- 全局排查结果：其余模板已无写死的浅色背景/文字（仅独立企业详情页 `company_full.html` 自带 7 套主题变量与深色适配）；JS 中无动态拼接写死颜色。
+- `app/config.py`：版本号 2.4.3 → 2.4.4，静态资源 `?v=2.4.4` 自动刷新缓存。
+
+### 涉及文件
+- `app/templates/admin/alerts.html`
+- `app/templates/admin/anomalies.html`
+- `app/templates/admin/person_alerts.html`
+- `app/templates/admin/abnormal.html`
+- `app/templates/admin/companies.html`
+- `app/static/app.css`
+- `app/config.py`
+- `CHANGELOG.md` / `README.md`
+
+### 验证
+- 本地 `release_check.py` 全项通过。
+- 本地 8011 临时服务用浏览器在深色主题下逐页截图检查：到期预警页选中「资质预警」卡片为深色渐变底 + 金边，橙色数字与标签清晰可见；人员证书预警、异常人员名单、仪表盘、公司列表、任务中心、系统设置、资料备份页均无白底浅字/低对比度问题；墨金奢华主题同步检查通过；7 套主题选中卡片文字对比度核对通过。
+- 已重新构建 2.4.4 多架构镜像（linux/amd64 + linux/arm64），部署到 x86 线上与 Armbian，`/healthz` 均返回 version 2.4.4 且容器 healthy。
+
+---
+
+## 2027-01-01 2.4.3：系统设置表单对齐修复 + 全局奢华质感精修
+
+### 现象 / 问题
+- 「系统设置 → 详尽信息」里勾选框被拉成独立一列并垂直居中，左边文字和右侧三个输入框高低错落，标签换行后输入框不在一条水平线上，整体显得凌乱。
+- 用户希望整个 UI 更奢华、更有质感，而不只是简单换色。
+
+### 方案与改动
+- `app/templates/admin/settings.html`：页面根节点增加 `settings-page` 类，用于精准修复设置页表单布局。
+- `app/static/app.css` 新增加固的「奢华精修视觉层」（位于文件末尾，覆盖所有主题）：
+  - **表单对齐修复**：设置页表单改为自适应三列网格（`auto-fit` 自动铺满，不再留空列）；每个字段标签固定对齐底线、输入框统一 40px 高度；`.form-row.check` 改为整行显示的卡片式**鎏金开关**，不再与输入框挤在同一行导致错位。
+  - **奢华质感**：全局加入香槟金细线/金色菱形小节标、页头金色短线、卡片渐变与多层阴影、卡片标题金色竖条、分段胶囊式标签页、鎏金主按钮与内高光、输入框金色聚焦光环、表格渐变表头、登录页暗金氛围、弹窗与备份页升级圆角/阴影。
+  - 新增默认配色与各配色下的金色变量；新增第 7 套主题「墨金奢华」（深墨底色 + 香槟金），适合想要更强奢华感的场景。
+- `app/static/theme.js`：主题列表增加 `obsidian`（墨金奢华，短名「墨金」），自动出现在顶栏/登录页主题菜单中。
+- `app/templates/detail/company_full.html`：独立企业详情页补充 `obsidian` 主题变量与主题菜单滚动适配。
+- `app/config.py`：版本号 2.4.2 → 2.4.3。
+- `CHANGELOG.md` / `README.md`：更新说明。
+
+### 涉及文件
+- `app/static/app.css`
+- `app/static/theme.js`
+- `app/templates/admin/settings.html`
+- `app/templates/detail/company_full.html`
+- `app/config.py`
+- `CHANGELOG.md`
+- `README.md`
+
+### 验证
+- 本地 `release_check.py` 全项通过（Python 编译、入口导入、Jinja 模板、JS 语法、8 项单元测试）。
+- 本地 8011 临时服务用浏览器截图检查：系统设置「详尽信息」页开关独占整行、三个输入框严格对齐在同一水平线；柔和灰蓝、墨金奢华主题下卡片、标签页、按钮、页头金色细节正常。
+- 已重新构建 2.4.3 多架构镜像（linux/amd64 + linux/arm64），部署到 x86 线上与 Armbian，`/healthz` 均返回 version 2.4.3 且容器 healthy。
+
+---
+
+## 2027-01-01 2.4.2：多配色主题切换（降低整体亮度）
+
+### 现象 / 问题
+- 2.4.1 的蓝白浅色界面整体偏亮，长时间看较刺眼，且只有一套固定配色，无法按场景/偏好切换。
+- 用户希望增加多种配色适配，并把切换颜色的入口放在页面最上面。
+
+### 方案与改动
+- 新增 `app/static/theme.js`：内置 6 套配色——柔和灰蓝（默认，降低整体亮度）、清爽明亮、深色夜间、暖纸色、护眼绿、紫罗兰；在 `<head>` 中尽早给 `<html>` 写入 `data-theme` 避免刷新闪白；选择写入 `localStorage`（`qa_theme`）自动记住；自动在右上角生成主题菜单按钮和下拉选项（含配色预览、当前项勾选、点外部/Esc 关闭）。
+- `app/templates/base.html`：引入 `theme.js`，在顶栏用户区最前面放置 `#theme-menu`（位于页面最上方右侧）。
+- `app/templates/login.html`：引入 `theme.js`，登录页右上角固定放置 `#theme-menu`。
+- `app/static/app.css`：新增 6 套主题的 CSS 变量与全局覆盖样式，覆盖顶栏、卡片、按钮、表单、表格（含公司表吸附列）、标签、提示条、弹窗、标签页、登录页以及备份页的全部区域；修复多个模板内联写死的亮色（`#job-bar`、统计卡选中态、异常名单红字、人员预警颜色）；新增主题菜单/下拉/预览样式及移动端适配（窄屏隐藏按钮文字只留图标和色点）。
+- `app/templates/detail/company_full.html`：引入 `theme.js`，在页头加入主题菜单，并新增该独立页面的 6 套主题变量与深色/彩色适配（正文、导航、卡片、表格、证书头、历史记录等）；内联浅灰提示卡改用主题变量。
+- `app/templates/admin/anomalies.html`、`app/templates/admin/person_alerts.html`：内联颜色改用主题变量，深色模式下仍清晰。
+- `app/services/detail.py`：渲染独立企业详情页时传入 `version`，用于静态资源缓存参数。
+- `app/config.py`：版本号 2.4.1 → 2.4.2。
+- `CHANGELOG.md`：补充本条目。
+
+### 涉及文件
+- `app/static/theme.js`（新增）
+- `app/static/app.css`
+- `app/templates/base.html`
+- `app/templates/login.html`
+- `app/templates/detail/company_full.html`
+- `app/templates/admin/anomalies.html`
+- `app/templates/admin/person_alerts.html`
+- `app/services/detail.py`
+- `app/config.py`
+- `CHANGELOG.md`
+
+### 验证
+- 本地 `release_check.py` 全项通过（Python 编译、入口导入、Jinja 模板、JS 语法、8 项单元测试）。
+- 本地 8011 临时服务用浏览器截图检查：登录页主题菜单正常展开并显示 6 套配色（柔和灰蓝默认）；深色夜间登录页、仪表盘、资料备份页与暖纸色公司列表页配色统一，主题按钮位于页面右上角，切换后刷新自动记住。
+- 已重新构建 2.4.2 多架构镜像（linux/amd64 + linux/arm64），部署到 x86 线上（`qiaoan-manager:latest`）与 Armbian（`qiaoan-manager:2.4.2-multiarch`），两处 `/healthz` 均返回 version 2.4.2 且容器 healthy，主题静态资源返回 200。
+
+---
+
+## 2027-01-01 2.4.1：整体 UI 优化（更清晰、更现代）
+
+### 现象 / 问题
+- 顶栏在 1440 宽度下被搜索框和用户区挤压，导航出横向滚动条，「任务中心 / 系统设置 / 资料备份」被遮挡，需要横向拖动才能点击。
+- 仪表盘把 30 行 VIP 人员证书提醒放在最前面，统计卡被挤到页面很下面，打开首屏看不到数据总览。
+- 公司列表筛选条件没有标签，输入框/下拉框/复选框挤成两行；操作按钮全部平铺在一起没有层级；宽表右侧操作列被挤到屏幕外，要横向滚到底才能点。
+- 资料备份页 WebDAV 配置是一行一个全宽输入框，比较散；登录页和整体配色偏旧。
+
+### 方案与改动
+- `app/static/app.css`
+  - 重构全局视觉：蓝白浅色主题、卡片圆角与柔和阴影、更清晰的按钮层级（实心主按钮 / 浅蓝次按钮 / 红色危险按钮）、统一输入框高度与聚焦高亮、表头与行悬停、统计卡彩色侧边条、弹窗/标签页/Toast/登录页/移动端适配。
+  - 顶栏改两行网格布局：第一行品牌 Logo + 全局搜索 + 用户操作，第二行完整导航（不再被挤压遮挡）；窄屏自动变为「品牌/用户 + 搜索 + 导航」三行。
+  - 公司列表新增筛选网格、操作分组、WebDAV 面板样式；桌面端公司表格首尾列（勾选框/操作列）吸附，横向滚动时操作按钮始终可见，移动端取消吸附避免遮挡数据。
+- `app/templates/base.html`：品牌区改为蓝色「侨」字 Logo + 两行品牌文案。
+- `app/templates/login.html`：登录页改为浅色渐变背景 + 居中 Logo 卡片。
+- `app/templates/admin/dashboard.html`：统计卡移到顶部「数据概览」，VIP 提醒卡片后置并把表格限制在内部滚动区域（max-height 360px）；精简过长统计标签；VIP 卡片改用 `vip-card` 样式。
+- `app/templates/admin/companies.html`：筛选区改为带标签的 5 列网格（关键词跨两列、查询/重置在底部独立操作条）；操作区按「数据操作 / 查询任务 / 导出导航」分组；所有原元素 id 与 JS 逻辑保持不变。
+- `app/templates/admin/backup.html`：WebDAV 配置放入浅色面板，字段改为自适应网格（宽屏 3 列）；危险导入区改用 `danger-zone` 样式。
+- `app/config.py`：版本号 2.4.0 → 2.4.1（同时刷新 CSS/JS 的 `?v=` 缓存参数）。
+
+### 涉及文件
+- `app/static/app.css`
+- `app/templates/base.html`
+- `app/templates/login.html`
+- `app/templates/admin/dashboard.html`
+- `app/templates/admin/companies.html`
+- `app/templates/admin/backup.html`
+- `app/config.py`
+- `CHANGELOG.md`
+
+### 验证
+- 本地 `release_check.py` 全项通过（模板解析、JS 语法、8 项单元测试）。
+- 在 Armbian 测试容器（192.168.50.180:8692）用浏览器截图检查 1440×900 与 390×844：登录页、仪表盘、公司列表、资料备份、异常人员名单布局正常；顶栏 9 个导航项全部可见；仪表盘统计卡首屏可见；公司列表筛选/操作分组清晰，桌面端操作列吸附、移动端不遮挡数据。
+- 已正式重新构建 2.4.1 多架构镜像（linux/amd64 + linux/arm64），部署到 Armbian 测试容器（镜像 `qiaoan-manager:2.4.1-multiarch`）与 x86 线上（`qiaoan-manager:latest`）。
+
+---
+
+## 2027-01-01 2.4.1：备份页 UI 优化 + 立即备份到 WebDAV
+
+### 现象
+- 备份页功能区较多，表单、按钮和状态信息混在一起，层次不够清晰。
+- 缺少一个「不下载、直接生成一份新备份并上传到 WebDAV」的显式操作按钮。
+
+### 方案与改动
+- `app/templates/admin/backup.html`
+  - 重构备份页布局：顶部数据安全概览（上次备份、自动备份、WebDAV 状态、本地备份份数）→ 手动备份操作 → 自动备份/提醒周期双栏设置 → WebDAV 独立配置卡片 → Excel 导出 → 备份记录 → 导入恢复。
+  - 手动备份区新增绿色「立即备份到 WebDAV」按钮（带上传图标），与「立即备份并下载」并列；已保存 WebDAV 地址时提示地址，未配置时提示去下方配置。
+  - WebDAV 区域改为开关卡片 + 清晰表单网格，补充地址/目录/密码说明，区分已保存与未配置状态，错误信息单独用警示条展示。
+  - 备份记录表增加文件名、备注、时间等更清晰的排版，空状态更友好。
+- `app/static/app.css`：新增 `.backup-page` 作用域样式（渐变页头、概览卡、双栏设置卡、开关卡片、WebDAV 表单、操作栏、告警条、响应式布局），不影响其他页面。
+- `app/services/backup.py`：新增 `backup_now_to_webdav(username, note)`，先生成完整备份再上传到已保存的 WebDAV；上传失败时保留本地备份并返回文件名/下载地址。
+- `app/routes/system.py`：新增 `POST /api/admin/backups/create-webdav`；未填写 WebDAV 地址返回 400 提示；显式点击按钮时即使未开启「启用 WebDAV 备份」也会上传。
+- `app/config.py`：版本号 2.4.1。
+- `tests/test_core.py`：新增路由存在性检查和 `backup_now_to_webdav` 成功/未配置地址的测试。
+
+### 涉及文件
+- `app/templates/admin/backup.html`
+- `app/static/app.css`
+- `app/services/backup.py`
+- `app/routes/system.py`
+- `app/config.py`
+- `tests/test_core.py`
+- `CHANGELOG.md`、`README.md`
+
+### 验证
+- 本地 `release_check.py` 全项通过（Python 编译、入口导入、模板解析、JS 语法、8 项单元测试）。
+- 本地临时实例验证 `/admin/backup` 返回 200，包含新按钮和概览区域；未配置 WebDAV 时点击接口返回 400「请先填写并保存 WebDAV 地址和账号」。
+- 2027-01-01 已部署 2.4.1 到 x86（192.168.50.138:8692）和 Armbian（192.168.50.180:8692）：容器 healthy，`/healthz` 返回 2.4.1，备份页均包含新版 UI 和「立即备份到 WebDAV」按钮。
+- 线上实测 `POST /api/admin/backups/create-webdav` 生成备份 `qiaoan-backup-20270101-211527.zip` 并上传 WebDAV 成功，`backup_logs.webdav_status=ok`。
+- 多架构镜像已重新构建为 `/docker/qiaoan-manager/qiaoan-manager-2.4.1-multiarch.oci.tar`（amd64 + arm64），Armbian 已加载 `qiaoan-manager:2.4.1-multiarch` 并运行。
+
+---
+
+## 2027-01-01 2.4.0：新增自定义天数自动备份与 WebDAV 异地备份
+
+### 需求
+- 系统备份包体积不大，希望可以把备份自动上传到 WebDAV 做异地保存。
+- 增加按自定义天数自动备份的功能，不再只靠管理员手动备份或到期提醒。
+
+### 方案与改动
+- `app/db.py`
+  - 备份设置新增：`auto_backup_days`（每隔 N 天自动备份，0=关闭）、`auto_time`（执行时间，默认 03:00）、`last_auto_backup_at`；WebDAV 配置 `webdav_enabled`、`webdav_url`、`webdav_username`、`webdav_password`、`webdav_dir`、`webdav_verify_ssl`，以及 `last_webdav_at`、`last_webdav_error`。
+  - 新增数据库迁移 4：`backup_logs` 表增加 `webdav_status`、`webdav_message` 字段，记录每份备份的 WebDAV 上传结果。
+- `app/services/backup.py`
+  - 新增 WebDAV 客户端逻辑（基于已有 requests）：`test_webdav()` 测试地址/账号并尝试创建配置的远程子目录；`upload_backup_to_webdav()` 通过 MKCOL 建目录、PUT 上传 zip；`sync_backup_to_webdav()` 按设置决定是否上传。
+  - 上传失败只记录错误，不影响本地备份生成；密码不写入日志、错误消息或 Excel 导出（导出敏感字段已自动隐藏）。
+- `app/services/scheduler.py`
+  - 调度器新增自动备份任务 `_maybe_auto_backup()`：按设置天数和时间到点生成完整备份 zip，同步更新 `last_auto_backup_at`；如果开启 WebDAV 则同时上传，上传失败会在消息通知中提醒；1 小时内不会重复重试。
+- `app/routes/system.py`
+  - 备份设置保存增加自动备份天数、执行时间与 WebDAV 配置校验；WebDAV 密码留空表示保持原密码，不覆盖已保存密码。
+  - 手动创建备份时若已启用 WebDAV，会自动同步上传并在结果里返回上传状态。
+  - 新增 `POST /api/admin/backup/webdav/test`（测试连接）与 `POST /api/admin/backups/{filename}/webdav`（手动补传历史备份）。
+- `app/templates/admin/backup.html`
+  - 新增「自动备份与 WebDAV 异地备份」设置区：自动备份天数、执行时间、WebDAV 地址/子目录/用户名/密码/证书校验、测试连接按钮。
+  - 备份记录新增「异地备份」状态列，每行增加「上传 WebDAV」按钮。
+- `tests/test_core.py`：新增 `test_08`，覆盖 WebDAV 测试连接/目录创建/上传及记录状态、按天数自动备份与 1 小时防重复。
+- `app/config.py`：版本号 2.3.0 → 2.4.0。
+
+### 涉及文件
+- `app/db.py`
+- `app/services/backup.py`
+- `app/services/scheduler.py`
+- `app/routes/system.py`
+- `app/templates/admin/backup.html`
+- `tests/test_core.py`
+- `app/config.py`
+- `CHANGELOG.md`、`README.md`
+
+### 验证
+- 本地 `release_check.py` 全项通过（Python 编译、入口导入、模板解析、JS 语法、8 项单元测试，其中 WebDAV 与自动备份用 mock 验证）。
+- 2027-01-01 已部署到 192.168.50.138:8692：容器 healthy，`/healthz` 返回 2.4.0，数据库迁移 4 已应用，`backup_logs` 新列存在。
+- 线上冒烟通过：`/admin/backup` 页面 200 且出现「自动备份与 WebDAV 异地备份/测试连接」；保存自动备份天数与时间成功并已恢复为默认值 0 / 03:00；空 WebDAV 地址测试连接返回 400「未填写 WebDAV 地址」。
+- 尚未用真实 WebDAV 账号做上传实测（等提供地址账号后在页面点「测试连接」即可）。
+- 多架构镜像：2027-01-01 在 x86 服务器通过 QEMU binfmt + `docker buildx build --platform linux/amd64,linux/arm64 --output type=oci` 构建成功，生成 `/docker/qiaoan-manager/qiaoan-manager-2.4.0-multiarch.oci.tar`（约 1.2GB，manifest list `sha256:edc4f12f2525a3db80d4e4e35075abc4f403421af4b56c2c99aa3ee5be1d6295`，包含 `linux/amd64` 与 `linux/arm64`）。已传到 Armbian（192.168.50.180）执行 `docker load` 得到 `qiaoan-manager:2.4.0-multiarch`，实测镜像架构 arm64、容器启动后 `/healthz` 返回版本 2.4.0；验证用的临时容器和数据已删除。
+
+---
+
+## 2026-12-31 2.3.0：修复「获取详尽信息」卡住与抓取失败仍覆盖旧人员数据
+
+### 现象
+- 点击「获取详尽信息」后任务长时间停在「开始获取详尽信息」，页面看似卡住；手动取消有时也要等较久。
+- 线上日志出现「抓取 qualifications 失败: 验证码自动识别/校验失败（8 次）: 验证码接口被限流」。
+- 任务 131（颢源建设工程（河南）有限公司）耗时约 14 分钟后显示成功，但结果里资质、人员全部为 0，并带有一串栏目失败警告；任务 134（河南元淼建设有限公司）在 09:57 仍处于 running。
+- 任务 131 的「成功」结果会把该公司原有人员/资质覆盖成空数据，存在数据丢失风险。
+
+### 原因
+1. `app/vendor/hnjz_company/client.py` 的 `_refresh_token()` 遇到验证码接口 429 时仍按 2、4、6…秒等待并继续请求已被限流的验证码接口，8 次共约 1 分钟且持续加重限流。
+2. `HnClient.get_company()` 用 `safe()` 包住全部栏目；首个栏目遇到限流失败后，后续每个核心栏目又各自触发一轮 8 次验证码重试，任务被拖到十几分钟。
+3. 所有核心栏目失败都被 `safe()` 吞掉并返回空列表，最终仍返回 `ok=True`；`detail.fetch_detail()` 无法识别核心抓取失败，按成功写入空资质/空人员，删除并覆盖原有人员数据。
+4. 详尽信息抓取只用本地 ddddocr 识别验证码，没有复用系统已验证码设置里的远程 OCR，失败率偏高，更容易触发限流。
+5. 批量刷新 `HnFetcher.solve_captcha()` 遇到验证码 429 也会连续重试最多 10 次，进一步占用限流额度。
+
+### 方案与改动
+- `app/vendor/hnjz_company/client.py`
+  - 新增验证码接口限流冷却（默认 60 秒，可用 `HN_CAPTCHA_COOLDOWN` 调整）：验证码页/图片/提交验证码遇到 429 立即抛出 `RateLimitError` 并记录冷却截止时间；冷却期内后续抓取直接快速失败，不再发请求。
+  - 核心栏目（企业资质、注册人员、职称人员、三类人员两路、特种工人、技术工人）改为 `core()` 抓取：任何失败都终止本次获取并抛出明确错误，不再静默返回空列表。
+  - 非核心栏目（在建项目、业绩、信用、黑名单、证书档案等）普通失败仍降级为 warnings 保留；但遇到验证码/限流异常也立即终止，避免继续加重限流。
+  - 支持可选外部验证码识别函数 `_ocr_fn`。
+- `app/vendor/hnjz_company/__init__.py`：`get_company()` 新增可选 `ocr_fn` 参数，抓取结束后恢复全局客户端状态。
+- `app/services/detail.py`：抓取详尽信息时用系统 OCR 设置（远程 OCR 优先、本地兜底）传入 `ocr_fn`；失败时仍直接返回失败，不写库、不删除旧人员与旧详情。
+- `app/services/hngcjs.py`：验证码接口 429 改为快速失败并进入同样的 60 秒冷却；批量刷新遇到限流时直接抛出 `RateLimited`。
+- `app/services/jobs.py`：批量刷新任务遇到验证码限流时立即停止并标记任务失败，提示剩余未查询数量，避免在冷却期内把剩余公司逐家标记失败或写入不完整结果。
+- `tests/test_core.py`：新增 `test_07`，覆盖 429 快速失败与冷却、核心栏目失败必须抛出、抓取失败不得覆盖旧详情和旧人员。
+- `app/config.py`：版本号 2.2.9 → 2.3.0。
+
+### 涉及文件
+- `app/vendor/hnjz_company/client.py`
+- `app/vendor/hnjz_company/__init__.py`
+- `app/services/detail.py`
+- `app/services/hngcjs.py`
+- `app/services/jobs.py`
+- `tests/test_core.py`
+- `app/config.py`
+
+### 验证
+- 本地 `release_check.py` 全项通过（Python 编译、入口导入、模板解析、JS 语法、7 项单元测试）。
+- 待部署线上后验证：确认旧任务已取消、抓取失败时任务日志能看到明确失败原因且不写库、验证码恢复后重新获取详尽信息成功。
+
+---
+
 ## 2026-12-30 2.2.9：拆分后台主入口与公司列表页面脚本
 
 ### 现象

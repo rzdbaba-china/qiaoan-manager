@@ -71,6 +71,52 @@ def _record(task: str, status: str, detail: str = "") -> None:
         pass
 
 
+def _maybe_auto_backup(now: datetime, settings: dict) -> Optional[dict]:
+    """每隔 N 天自动备份一次（auto_backup_days=0 关闭）；到点后生成 zip，并按设置上传 WebDAV。"""
+    bc = settings.get("backup") or {}
+    try:
+        auto_days = int(bc.get("auto_backup_days") or 0)
+    except Exception:
+        auto_days = 0
+    if auto_days <= 0:
+        return None
+    last_try = _parse_dt(db.kv_get("sched_last_auto_backup_try", "") or "")
+    if last_try is not None and now - last_try < timedelta(hours=1):
+        return None
+    last_auto_str = db.kv_get("sched_last_auto_backup", "") or (bc.get("last_backup_at") or "")
+    last_auto = _parse_dt(last_auto_str)
+    if last_auto is not None and now - last_auto < timedelta(days=auto_days):
+        return None
+    tcfg = {"mode": "daily", "daily_time": (bc.get("auto_time") or "03:00").strip()}
+    if not _is_due(tcfg, last_auto_str, now):
+        return None
+
+    db.kv_set("sched_last_auto_backup_try", now.strftime("%Y-%m-%d %H:%M:%S"))
+    try:
+        from . import backup
+        res = backup.create_backup(kind="scheduled", username="system",
+                                   note="自动备份（每 %d 天）" % auto_days)
+        wd = backup.sync_backup_to_webdav(res["filename"])
+        db.kv_set("sched_last_auto_backup", now.strftime("%Y-%m-%d %H:%M:%S"))
+        db.update_section("backup", {"last_auto_backup_at": res["created_at"]})
+        detail = "已生成 %s（%.1f KB）" % (res["filename"], res["size"] / 1024)
+        status = "ok"
+        if not wd.get("skipped"):
+            if wd.get("ok"):
+                detail += "；已上传 WebDAV"
+            else:
+                status = "partial"
+                detail += "；WebDAV 上传失败：%s" % (wd.get("message") or "未知错误")
+                db.notify("backup", "自动备份已生成，但 WebDAV 上传失败", detail, "warning")
+        _record("auto_backup", status, detail)
+        return {"ok": True, "filename": res["filename"], "webdav": wd, "status": status, "detail": detail}
+    except Exception as exc:  # noqa: BLE001
+        msg = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+        db.notify("backup", "自动备份失败", msg, "warning")
+        _record("auto_backup", "error", msg)
+        return {"ok": False, "error": msg}
+
+
 def tick(now: Optional[datetime] = None) -> None:
     if not _tick_lock.acquire(blocking=False):
         return
@@ -161,6 +207,12 @@ def tick(now: Optional[datetime] = None) -> None:
             db.kv_set("sched_last_db_maint", now.strftime("%Y-%m-%d %H:%M:%S"))
             res = db.maintenance()
             _record("db_maintenance", "ok" if res.get("ok") else "error", res.get("message") or "")
+
+        # 2.9) 自动备份（每隔 N 天，可同时上传 WebDAV）
+        try:
+            _maybe_auto_backup(now, settings)
+        except Exception as exc:  # noqa: BLE001
+            _record("auto_backup", "error", "%s: %s" % (type(exc).__name__, str(exc)[:200]))
 
         # 3) 备份到期提醒
         bc = settings.get("backup") or {}

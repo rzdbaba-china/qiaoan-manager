@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{{ basic.get('name') or '企业信息' }} · 企业信息</title>
+<script src="/static/theme.js?v={{ version }}"></script>
 <style>
   :root{
     --blue:#16548f; --blue-d:#0e3a66; --blue-l:#e9f1fa; --blue-xl:#f4f8fd;
@@ -164,6 +165,112 @@
     .facts{grid-template-columns:1fr 1fr}
     .fact .v{font-size:17px}
   }
+  /* ===== 多配色主题 ===== */
+  html[data-theme], html:not([data-theme]) {
+    --blue:#2f609f; --blue-d:#234b7f; --blue-l:#e3edf8; --blue-xl:#eef4fb;
+    --ink:#1b2738; --muted:#5f7085; --line:#d7e1ed; --bg:#e9eef5; --card:#f8fafd;
+    --red:#a3362e; --red-bg:#fdf3f2; --red-line:#f2c9c6;
+    --green:#1f6a45; --green-bg:#e7f3ec; --warn:#855a12; --warn-bg:#fbf3e3;
+  }
+  html[data-theme="light"] {
+    --blue:#16548f; --blue-d:#0e3a66; --blue-l:#e9f1fa; --blue-xl:#f4f8fd;
+    --ink:#1b2733; --muted:#66788a; --line:#e2e9f1; --bg:#f1f4f8; --card:#ffffff;
+    --red:#b83b32; --red-bg:#fdeeec; --red-line:#f4c7c2;
+    --green:#18794e; --green-bg:#e9f6f1; --warn:#9a5b06; --warn-bg:#fdf3e2;
+  }
+  html[data-theme="dark"] {
+    --blue:#7fb3f5; --blue-d:#a5c9fb; --blue-l:#1a2f4b; --blue-xl:#14243a;
+    --ink:#dce5f2; --muted:#93a5bc; --line:#2b3a52; --bg:#0d1421; --card:#172132;
+    --red:#fca5a5; --red-bg:#2b191d; --red-line:#64303a;
+    --green:#86efac; --green-bg:#13291f; --warn:#fcd34d; --warn-bg:#2c2517;
+  }
+  html[data-theme="warm"] {
+    --blue:#94541a; --blue-d:#7a4312; --blue-l:#f0e2cd; --blue-xl:#f5ecdd;
+    --ink:#3b3125; --muted:#7c6b57; --line:#dccdb7; --bg:#e9dfd0; --card:#f9f4ea;
+    --red:#9d2d24; --red-bg:#fbecea; --red-line:#efc4be;
+    --green:#3c6b3a; --green-bg:#eef5e8; --warn:#8a520a; --warn-bg:#fcf1df;
+  }
+  html[data-theme="green"] {
+    --blue:#2f7a57; --blue-d:#245f43; --blue-l:#dceee4; --blue-xl:#e9f3ed;
+    --ink:#22362b; --muted:#5d7567; --line:#cddfd3; --bg:#e2ebe4; --card:#f6faf7;
+    --red:#9b3029; --red-bg:#faeeed; --red-line:#eec6c3;
+    --green:#1f6b46; --green-bg:#e7f3ec; --warn:#855b14; --warn-bg:#fbf5e8;
+  }
+  html[data-theme="violet"] {
+    --blue:#6241b8; --blue-d:#4f319c; --blue-l:#eae3fa; --blue-xl:#f1ecfa;
+    --ink:#2e2643; --muted:#72688c; --line:#d8d0ea; --bg:#e8e4f2; --card:#f8f6fd;
+    --red:#a03353; --red-bg:#fbedf0; --red-line:#efc7d1;
+    --green:#236b45; --green-bg:#ebf4ec; --warn:#855a12; --warn-bg:#faf4e8;
+  }
+  html[data-theme="obsidian"] {
+    --blue:#c9a45c; --blue-d:#ddbd80; --blue-l:#2b2317; --blue-xl:#1b1812;
+    --ink:#d8d2c4; --muted:#9b9281; --line:#2b2c35; --bg:#090a0e; --card:#12141b;
+    --red:#f0a3a3; --red-bg:#2b1818; --red-line:#5f3434;
+    --green:#9ed8ad; --green-bg:#13241b; --warn:#e6c17c; --warn-bg:#2a2214;
+  }
+  .hero-tools { display: flex; align-items: center; gap: 10px; }
+  .hero .theme-btn { height: 30px; padding: 0 9px; border-radius: 999px; border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.12); color: #eaf4ff; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+  .hero .theme-btn:hover { background: rgba(255,255,255,.22); color: #fff; }
+  .theme-menu { position: relative; display: inline-flex; align-items: center; }
+  .theme-btn-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .theme-dropdown { position: absolute; top: calc(100% + 8px); right: 0; width: 256px; z-index: 120; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px; box-shadow: 0 18px 44px rgba(0,0,0,.28); display: none; color: var(--ink); max-height: calc(100vh - 80px); overflow-y: auto; }
+  .theme-menu.open .theme-dropdown { display: block; }
+  .theme-dropdown-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 7px 8px; color: var(--ink); font-size: 12.5px; font-weight: 700; }
+  .theme-dropdown-head small { color: var(--muted); font-size: 11px; font-weight: 400; }
+  .theme-option { width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; min-height: 46px; }
+  .theme-option:hover { background: var(--blue-xl); border-color: var(--line); }
+  .theme-option.active { background: var(--blue-l); border-color: var(--blue); }
+  .theme-preview { width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--line); position: relative; flex: none; display: inline-block; overflow: hidden; }
+  .theme-preview i { position: absolute; right: 5px; bottom: 5px; width: 12px; height: 12px; border-radius: 50%; display: block; box-shadow: 0 0 0 2px rgba(255,255,255,.55); }
+  .theme-opt-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+  .theme-opt-text b { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+  .theme-opt-text small { font-size: 11px; color: var(--muted); line-height: 1.35; }
+  .theme-check { color: var(--blue); font-weight: 800; font-size: 13px; opacity: 0; flex: none; }
+  .theme-option.active .theme-check { opacity: 1; }
+  html[data-theme] body { background: var(--bg); color: var(--ink); }
+  html[data-theme] .subnav { background: var(--card); border-bottom-color: var(--line); box-shadow: 0 2px 10px rgba(16,52,92,.06); }
+  html[data-theme] .subnav a { color: var(--muted); }
+  html[data-theme] .subnav a:hover, html[data-theme] .subnav a.active { color: var(--blue); }
+  html[data-theme] .subnav .cnt { color: var(--muted); }
+  html[data-theme] .sec-title { color: var(--ink); }
+  html[data-theme] .sec-title::before { background: linear-gradient(180deg, var(--blue), var(--blue-d)); }
+  html[data-theme] .sec-desc, html[data-theme] .empty-note, html[data-theme] .muted { color: var(--muted); }
+  html[data-theme] .card { background: var(--card); border-color: var(--line); }
+  html[data-theme] .kv-item { border-bottom-color: var(--line); }
+  html[data-theme] .kv-item .v { color: var(--ink); }
+  html[data-theme] .chip { background: var(--card); color: var(--ink); }
+  html[data-theme] .chip b { color: var(--blue); }
+  html[data-theme] .warn-bar { background: var(--red-bg); border-color: var(--red-line); color: var(--red); }
+  html[data-theme] .warn-bar .sub { color: var(--muted); }
+  html[data-theme] .cert-card { background: var(--card); border-color: var(--line); }
+  html[data-theme] .cert-head, html[data-theme] .his-head { background: linear-gradient(90deg, var(--blue-xl), var(--blue-l)); border-bottom-color: var(--line); }
+  html[data-theme] .cert-tag, html[data-theme] .his-head .tag { background: var(--card); color: var(--muted); border-color: var(--line); }
+  html[data-theme] .his-head .tag.act { background: var(--blue); border-color: var(--blue); color: var(--card); }
+  html[data-theme] th { background: var(--blue-xl); color: var(--muted); border-bottom-color: var(--line); }
+  html[data-theme] td { border-bottom-color: var(--line); }
+  html[data-theme] tbody tr:hover td { background: var(--blue-xl); }
+  html[data-theme] td.num, html[data-theme] th.num { color: var(--muted); }
+  html[data-theme] td.qname, html[data-theme] td.pname { color: var(--ink); }
+  html[data-theme] .pa, html[data-theme] .lv2 { background: var(--blue-l); color: var(--blue); border-color: var(--line); }
+  html[data-theme] .pb { background: var(--green-bg); color: var(--green); border-color: var(--line); }
+  html[data-theme] .pc { background: var(--warn-bg); color: var(--warn); border-color: var(--line); }
+  html[data-theme] .pn, html[data-theme] .lvn, html[data-theme] .pill-muted { background: var(--blue-xl); color: var(--muted); border-color: var(--line); }
+  html[data-theme] .lv1 { background: var(--blue); color: var(--card); }
+  html[data-theme] .pill-bad { background: var(--red-bg); color: var(--red); border-color: var(--red-line); }
+  html[data-theme] .empty-card { background: var(--card); border-color: var(--line); }
+  html[data-theme] .empty-card.warn { background: var(--red-bg); border-color: var(--red-line); }
+  html[data-theme] .empty-name { color: var(--ink); }
+  html[data-theme] .empty-sub, html[data-theme] .empty-num { color: var(--muted); }
+  html[data-theme] .chg-row { border-bottom-color: var(--line); }
+  html[data-theme] .chg-v .old { color: var(--muted); }
+  html[data-theme] .chg-v .new { color: var(--ink); }
+  html[data-theme] .his-foot, html[data-theme] .his-none { background: var(--blue-xl); border-top-color: var(--line); color: var(--muted); }
+  html[data-theme] footer { color: var(--muted); }
+  html[data-theme] .totop { background: var(--card); border-color: var(--line); color: var(--blue); }
+  @media (max-width: 640px) {
+    .hero-tools > span { display: none; }
+    .theme-dropdown { width: 244px; }
+  }
   @media print{
     body{background:#fff}
     .subnav,.totop{display:none}
@@ -182,8 +289,9 @@
 <header class="hero">
   <div class="wrap">
     <div class="hero-top">
+      <div class="hero-top">
       <div class="brand"><i></i>河南省建筑市场监管公共服务平台 · 企业详情</div>
-      <div>数据采集：{{ fetched_at or '—' }}</div>
+      <div class="hero-tools"><span>数据采集：{{ fetched_at or '—' }}</span><div class="theme-menu" id="theme-menu"></div></div>
     </div>
     <div class="hero-main">
       <h1>{{ basic.get('name') or '—' }}</h1>
@@ -324,7 +432,7 @@
     {% endif %}
   </section>
 
-  <div class="card" style="padding:10px 14px;margin:0 0 14px;font-size:12px;line-height:1.6;color:#667085;background:#f8fafc;border-color:#e4e7ec">
+  <div class="card" style="padding:10px 14px;margin:0 0 14px;font-size:12px;line-height:1.6;color:var(--muted);background:var(--blue-xl);border-color:var(--line)">
     说明：人员身份证号均按四库平台返回原样展示；若平台只返回带 <b>*</b> 的脱敏号码，本页无法还原完整号码，请以住建主管部门原始证照数据为准。
   </div>
 
